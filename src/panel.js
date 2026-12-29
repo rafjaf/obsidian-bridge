@@ -2,7 +2,10 @@ import { icon, placeIcons } from './lib/icons.js';
 import { ancestors, buildTree, visibleRows } from './lib/tree.js';
 import { renderBullet, toMarkdownBlocks } from './lib/excerpt.js';
 import { captureCopy } from './lib/clipboard.js';
-import { obsidianUri } from './lib/obsidian.js';
+import { headingPath, obsidianUri } from './lib/obsidian.js';
+import { chat, getAiSettings } from './lib/ai.js';
+import { suggest } from './lib/suggest.js';
+import { plainTitle } from './lib/markdown.js';
 import * as files from './lib/files.js';
 import * as store from './lib/store.js';
 
@@ -22,6 +25,7 @@ let selection = null; // { frameId, length, preview }
 let pageProblem = '';
 let undoable = 0;
 let busy = false;
+let guess = null; // AbortController of the running search for suggestions
 let current = null; // key of the row reachable with Tab
 let view = { rows: [], total: 0, best: null };
 
@@ -32,18 +36,23 @@ function updateHeader() {
   $('append').disabled = busy || access !== 'granted' || !selection || !n;
   $('undo').disabled = busy || access !== 'granted' || !undoable;
   $('clear').disabled = busy || !n;
+  $('suggest').disabled = busy || access !== 'granted' || !selection || !index.size;
+  $('suggest').classList.toggle('working', Boolean(guess));
+  $('suggest').title = !selection ? 'Select some text on the page first'
+    : guess ? 'Stop searching' : 'Suggest where to append the selected text';
   $('count').hidden = !n;
   $('count').textContent = n;
   $('search-clear').hidden = !$('search').value;
 
   let text;
   if (pageProblem) text = pageProblem;
+  else if (guess) text = 'Looking for the right place…';
   else if (!selection) text = 'Select some text on the page to append it.';
   else if (!n) text = `Tick where to append “${selection.preview}”`;
   else text = `“${selection.preview}”`;
   $('append').title = !selection ? 'Select some text on the page first' : !n ? 'Tick at least one item first'
     : `Append the selected text to ${plural(n)}`;
-  const ready = Boolean(selection && n && !pageProblem);
+  const ready = Boolean(selection && n && !pageProblem && !guess);
   $('status').classList.toggle('ready', ready);
   const span = document.createElement('span');
   span.textContent = text;
@@ -173,11 +182,11 @@ function render() {
 const rowOf = (key) => [...$('tree').children].find((el) => el.dataset.key === key);
 
 let snackTimer;
-function snack(text, isError = false) {
+function snack(text, isError = false, ms = isError ? 8000 : 3500) {
   $('snackbar').textContent = text;
   $('snackbar').className = isError ? 'show error' : 'show';
   clearTimeout(snackTimer);
-  snackTimer = setTimeout(() => { $('snackbar').className = isError ? 'error' : ''; }, isError ? 8000 : 3500);
+  snackTimer = setTimeout(() => { $('snackbar').className = isError ? 'error' : ''; }, ms);
 }
 
 // -------------------------------------------------------------------- state
@@ -187,6 +196,7 @@ function save() {
 }
 
 function toggleCheck(key) {
+  stopGuess();
   if (!checked.delete(key)) checked.add(key);
   save();
   render();
@@ -289,6 +299,7 @@ const PDF_PROBLEM = 'Text selected in Chrome’s PDF viewer cannot be read by ex
 chrome.runtime.onMessage.addListener((msg, sender) => {
   if (msg?.type !== 'selection' || sender.tab?.id !== tabId) return;
   if (msg.pdf) pageProblem = PDF_PROBLEM;
+  if (msg.length || selection?.frameId === sender.frameId) stopGuess(); // the text is no longer the same
   if (msg.length) selection = { frameId: sender.frameId, length: msg.length, preview: msg.preview + (msg.length > 200 ? '…' : '') };
   else if (selection?.frameId === sender.frameId) selection = null;
   updateHeader();
@@ -296,7 +307,7 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
 
 chrome.tabs.onUpdated.addListener((id, info) => {
   if (id !== tabId) return;
-  if (info.status === 'loading') { selection = null; pageProblem = ''; updateHeader(); }
+  if (info.status === 'loading') { stopGuess(); selection = null; pageProblem = ''; updateHeader(); }
   if (info.status === 'complete') attach();
 });
 
@@ -317,6 +328,7 @@ async function act(fn) {
 }
 
 const append = () => act(async () => {
+  stopGuess();
   let pageUrl;
   const { frameId } = selection;
   const copied = await captureCopy(async () => {
@@ -358,6 +370,52 @@ const undo = () => act(async () => {
   }
 });
 
+function stopGuess() {
+  guess?.abort();
+  guess = null;
+  updateHeader();
+}
+
+/** Tick the items where the selected text seems to belong. */
+async function suggestItems() {
+  const run = new AbortController();
+  guess = run;
+  updateHeader();
+  try {
+    const [{ result: text }] = await chrome.scripting.executeScript({
+      target: { tabId, frameIds: [selection.frameId] },
+      func: () => globalThis.obsidianBridge.selectedText().trim().slice(0, 30000),
+    });
+    const { title = '' } = await chrome.tabs.get(tabId);
+    await refresh();
+    const settings = await getAiSettings();
+    const ask = settings && ((messages) => chat(settings, messages, AbortSignal.any([run.signal, AbortSignal.timeout(90000)])));
+    const { items, reason, source, error } = await suggest(await files.analyseAll(root, index), { text, title }, ask);
+    if (guess !== run) return;
+    guess = null;
+    const nodes = items.map((i) => tree.nodes.get(`n:${i.path}${i.heading}`)).filter(Boolean);
+    if (nodes.length) showSuggestions(nodes);
+    const note = source === 'ai' ? reason : error || 'This is a guess based on words alone: no AI is set up in the settings.';
+    const what = nodes.length ? `Ticked ${nodes.map((n) => `“${n.title}”`).join(', ')}.` : 'No suitable item found.';
+    snack(`${what} ${error ? `${note} This is a guess based on words alone.` : note}`.trim(), Boolean(error), 9000);
+  } catch (e) {
+    if (guess !== run) return; // stopped on purpose
+    guess = null;
+    await handleError(e);
+  } finally {
+    updateHeader();
+  }
+}
+
+function showSuggestions(nodes) {
+  checked = new Set(nodes.map((n) => n.key));
+  for (const n of nodes) for (const a of ancestors(n)) expanded.add(a.key);
+  save();
+  $('search').value = '';
+  searchChanged();
+  rowOf(nodes[0].key)?.scrollIntoView({ block: 'center' });
+}
+
 async function openInObsidian(node) {
   const { vault, base = '' } = await chrome.storage.local.get(['vault', 'base']);
   if (!vault) {
@@ -365,15 +423,26 @@ async function openInObsidian(node) {
     chrome.runtime.openOptionsPage();
     return;
   }
-  const titles = node.kind === 'heading'
-    ? [node, ...ancestors(node).filter((a) => a.kind === 'heading')].reverse().map((n) => n.raw) : [];
+  let titles = [];
+  if (node.kind === 'heading') {
+    const headings = await files.headingsOf(root, node.path);
+    const target = headings.findIndex((h) => h.key === node.key.slice(`n:${node.path}`.length));
+    if (target < 0) throw new files.BridgeError(`“${node.title}” no longer exists in “${node.path}”.`);
+    const found = headingPath(headings, target);
+    titles = found.titles;
+    if (found.at !== target) {
+      snack(found.at < 0 ? `Obsidian cannot open “${node.title}” directly: the note opens at the top.`
+        : `Several headings are called “${node.title}”: Obsidian opens the nearest one it can reach, “${plainTitle(headings[found.at].title)}”.`, false, 7000);
+    }
+  }
   // The page stays where it is: Chrome hands the address over to Obsidian.
   await chrome.tabs.update(tabId, { url: obsidianUri({ vault, base }, node.path, titles) });
 }
 
 $('append').addEventListener('click', append);
 $('undo').addEventListener('click', undo);
-$('clear').addEventListener('click', () => { checked.clear(); save(); render(); });
+$('suggest').addEventListener('click', () => (guess ? stopGuess() : suggestItems()));
+$('clear').addEventListener('click', () => { stopGuess(); checked.clear(); save(); render(); });
 $('settings').addEventListener('click', () => chrome.runtime.openOptionsPage());
 $('connect-button').addEventListener('click', () => chrome.runtime.openOptionsPage());
 $('main').addEventListener('scroll', () => document.querySelector('header').classList.toggle('raised', $('main').scrollTop > 0));

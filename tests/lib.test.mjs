@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parse, keyHeadings, planInsertion, applyInsertions, removeInsertions, plainTitle } from '../src/lib/markdown.js';
+import { analyse, rank } from '../src/lib/rank.js';
+import { suggest } from '../src/lib/suggest.js';
+import { AiError, endpoint, firstJson } from '../src/lib/ai.js';
+import { headingPath, obsidianUri } from '../src/lib/obsidian.js';
 import { fold, matchItem, matchWord, queryWords } from '../src/lib/fuzzy.js';
 
 const render = (t) => (b, eol) => `${b} ${t}`.replace(/\n/g, eol);
@@ -99,4 +103,90 @@ test('fuzzy search', () => {
   assert.equal(m('cass', 'Moyen nouveau', ['Cassation.md']), null);
   assert.ok(matchWord('moyen', 'moyen').score > matchWord('moyen', 'le moyen nouveau').score);
   assert.deepEqual([...m('ed', 'Procédure').marks], [4, 5]);
+});
+
+const NOTES = [
+  ...analyse('Obligations.md', '# Prescription\n- Le délai court à partir de la connaissance du dommage par la victime.\n## Suspension\n- Texte assez long sur les époux et la suspension.\n# Vente\n- La garantie des vices cachés, art. 1641 du Code civil.\n'),
+  ...analyse('Procédure/Appel.md', '# Recevabilité\n- Appel formé hors délai devant la cour.\n'),
+];
+const best = (text) => rank(NOTES, text)[0];
+
+test('local ranking uses the text under headings, not only titles', () => {
+  assert.equal(best('La victime avait connaissance de son dommage').item.name, 'Prescription');
+  assert.match(best('La victime avait connaissance de son dommage').examples[0], /connaissance du dommage/);
+  assert.equal(best('See art. 1641').item.name, 'Vente');
+  assert.equal(best('suspension').item.name, 'Suspension');
+  assert.equal(best('zzz').score, 0);
+});
+
+test('AI suggestions: choice, opening a branch, bad answers, failures', async () => {
+  const about = { text: 'La victime avait connaissance de son dommage', title: 'Page' };
+  const row = (messages, re) => Number(messages.at(-1).content.split('\n').find((l) => /^\d+\. /.test(l) && re.test(l)).split('.')[0]);
+  const names = (r) => r.items.map((i) => i.name);
+
+  let calls = 0;
+  let r = await suggest(NOTES, about, async (m) => { calls++; return `<think>{"items":[1]}</think>\`\`\`json\n{"items":[${row(m, /> Vente"/)}],"expand":[],"reason":"Because {x}."}\n\`\`\``; });
+  assert.deepEqual([names(r), r.reason, r.source, calls], [['Vente'], 'Because {x}.', 'ai', 1]);
+
+  calls = 0;
+  r = await suggest(NOTES, about, async () => { calls++; return '{"items":[999]}'; });
+  assert.deepEqual([names(r), r.source, calls], [['Prescription'], 'local', 2]);
+  assert.match(r.error, /expected form/);
+
+  r = await suggest(NOTES, about, async () => { throw new AiError('Down.'); });
+  assert.deepEqual([names(r), r.error], [['Prescription'], 'Down.']);
+  await assert.rejects(suggest(NOTES, about, async () => { throw new DOMException('x', 'AbortError'); }), { name: 'AbortError' });
+  assert.deepEqual((await suggest(NOTES, about, async () => '{"items":[]}')).items, []);
+  assert.equal((await suggest(NOTES, about, null)).source, 'local');
+
+  // A heading absent from the first list is offered once its branch is opened.
+  const big = analyse('Big.md', `# Branch\n${Array.from({ length: 120 }, (_, i) => `## Sub ${i}\n- Contenu numéro ${i} tout à fait ordinaire\n`).join('')}`);
+  const seen = [];
+  r = await suggest([...NOTES, ...big], about, async (m) => {
+    seen.push(m);
+    if (seen.length === 1) { assert.ok(!/Sub 115"/.test(m[1].content)); return `{"items":[1],"expand":[${row(m, /"Big"/)}]}`; }
+    return `{"items":[${row(m, /Sub 115"/)}],"reason":"r"}`;
+  });
+  assert.deepEqual(names(r), ['Sub 115']);
+  assert.equal(seen[1].length, 4);
+});
+
+test('AI server addresses and answers', () => {
+  const chat = '/chat/completions';
+  for (const [given, want] of [['', 'https://api.openai.com/v1'], ['http://localhost:8080', 'http://localhost:8080/v1'], ['localhost:11434', 'http://localhost:11434/v1'],
+    ['https://x.org/api/v3/', 'https://x.org/api/v3'], ['https://x.org/v1/chat/completions', 'https://x.org/v1'], ['x.org', 'https://x.org/v1']]) assert.equal(endpoint(given), want + chat);
+  assert.deepEqual(firstJson('Sure {here}: {"a":"}\\"{"} done'), { a: '}"{' });
+  assert.equal(firstJson('none'), null);
+});
+
+// How Obsidian 1.16 finds a heading (resolveSubpath in its code).
+function obsidianFinds(headings, subpath) {
+  const strip = (t) => t.replace(/[!"#$%&()*+,.:;<=>?@^`{|}~/[\]\\\r\n]/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+  const parts = subpath.split('#').filter(Boolean);
+  let r = 0;
+  let level = 0;
+  for (let i = 0; i < headings.length; i++) {
+    if (headings[i].level > level && strip(headings[i].title) === strip(parts[r])) {
+      level = headings[i].level;
+      if (++r === parts.length) return i;
+    }
+  }
+  return -1;
+}
+const opens = (headings, target) => {
+  const { titles, at } = headingPath(headings, target);
+  const file = new URL(obsidianUri({ vault: 'V', base: 'B' }, 'N.md', titles)).searchParams.get('file');
+  const found = obsidianFinds(headings, file.slice(file.indexOf('#')));
+  assert.equal(found, at, 'Obsidian goes where expected');
+  return found;
+};
+
+test('Obsidian addresses reach repeated headings', () => {
+  const { headings } = parse('# Jugement\n## Généralités\n## Autorité\n### Saisies\n#### Généralités\n# Astreinte: (x) [[y|z]]\n## Conditions\n# Saisies\n## Généralités\n### Généralités\n');
+  const last = headings.length - 1;
+  for (let i = 0; i <= last; i++) if (i !== 7) assert.equal(opens(headings, i), i, headings[i].title);
+  // "Saisies" (level 1) comes after another "Saisies": the next line opens instead.
+  assert.equal(opens(headings, 7), 8);
+  assert.deepEqual(headingPath(headings, 0).titles, ['Jugement']);
+  assert.equal(headingPath(parse('# ?').headings, 0).at, -1);
 });

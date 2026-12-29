@@ -9,18 +9,21 @@
 </head>
 <body>
   <header>
-    <div class="search-row">
-      <div class="search">
-        <i data-icon="search"></i>
-        <input id="search" type="text" placeholder="Search notes and headings" aria-label="Search notes and headings" autocomplete="off" spellcheck="false">
-        <button id="search-clear" class="icon-btn" title="Empty the search box" aria-label="Empty the search box" hidden><i data-icon="close"></i></button>
-      </div>
+    <div class="title-row">
+      <img src="../icons/icon48.png" alt="" width="24" height="24">
+      <h1>Obsidian Bridge</h1>
       <button id="settings" class="icon-btn" title="Settings" aria-label="Settings"><i data-icon="settings"></i></button>
+    </div>
+    <div class="search">
+      <i data-icon="search"></i>
+      <input id="search" type="text" placeholder="Search notes and headings" aria-label="Search notes and headings" autocomplete="off" spellcheck="false">
+      <button id="search-clear" class="icon-btn" title="Empty the search box" aria-label="Empty the search box" hidden><i data-icon="close"></i></button>
     </div>
     <div class="actions">
       <button id="append" class="btn filled" disabled><i data-icon="append"></i>Append<span id="count" class="badge" hidden></span></button>
       <button id="undo" class="btn tonal" disabled title="Undo the last append"><i data-icon="undo"></i>Undo</button>
-      <button id="clear" class="btn text" disabled title="Untick all items"><i data-icon="clear"></i>Clear</button>
+      <button id="clear" class="btn text" disabled title="Untick all items">Clear</button>
+      <button id="suggest" class="icon-btn" disabled aria-label="Suggest where to append"><i data-icon="sparkle"></i></button>
     </div>
     <div id="status" class="status" role="status"></div>
   </header>

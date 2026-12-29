@@ -22,7 +22,17 @@ const PAGE = `<!doctype html><title>Test page</title>
   if (id === 'cite') { e.preventDefault(); e.clipboardData.setData('text/plain', '"' + s + '" (Cass., 2026)');
     e.clipboardData.setData('text/html', '"' + s + '" (<a href="https://e.org/a">Cass.</a>, <i>Pas.</i>, 2026)'); }
 });</script>`;
-const server = http.createServer((q, r) => {
+const ai = { requests: [], answer: null }; // simulated AI server
+const server = http.createServer(async (q, r) => {
+  if (q.url.startsWith('/v1/')) {
+    let body = '';
+    for await (const chunk of q) body += chunk;
+    ai.requests.push({ url: q.url, key: q.headers.authorization, ...JSON.parse(body) });
+    const [status, content] = await Promise.resolve(ai.requests.at(-1)).then(ai.answer).catch((e) => [500, `Test error: ${e.message}`]);
+    r.writeHead(status, { 'content-type': 'application/json' });
+    r.end(JSON.stringify(status === 200 ? { choices: [{ message: { content } }] } : { error: { message: content } }));
+    return;
+  }
   r.setHeader('content-type', 'text/html; charset=utf-8');
   r.end(q.url === '/frame' ? '<p id="f">Inside a frame</p>' : PAGE);
 }).listen(0);
@@ -243,6 +253,59 @@ try {
     await snack('/Cannot undo/');
     assert.equal(await cat('Cassation.md'), '# Moyens\n## Nouveau titre\n');
   });
+  await check('AI button: suggestion, stop, failure, and no AI', async () => {
+    await run(page, 'getSelection().removeAllRanges(); document.querySelector("iframe").contentWindow.getSelection().removeAllRanges()');
+    await until('greyed out', async () => !(await enabled('suggest')));
+    const old = await cat('Civil/Prescription.md');
+    await put('Autre.md', '# Paragraphes\n- The second paragraph is filed here already.\n# Reste\n');
+    await select('#p2');
+    await until('AI button enabled', () => enabled('suggest'));
+    const ticked = () => $('[...document.querySelectorAll(".row.checked .title")].map((e) => e.textContent)');
+    await button('suggest');
+    await snack('/no AI is set up/');
+    assert.deepEqual(await ticked(), ['Paragraphes']);
+
+    for (const [f, v] of [['aiUrl', origin], ['aiModel', 'test-model'], ['aiKey', 'secret']]) {
+      await run(setup, `{ const e = document.getElementById('${f}'); e.value = '${v}'; e.dispatchEvent(new Event('change')); }`);
+      await until('saved', () => run(setup, `chrome.storage.local.get('${f}').then((o) => o.${f} === '${v}')`));
+    }
+    ai.answer = () => [200, 'OK'];
+    await until('test button', () => run(setup, '!document.getElementById("test").disabled'));
+    await run(setup, 'document.getElementById("test").click()');
+    await until('connection tested', () => run(setup, 'document.getElementById("ai-state").textContent.includes("answers")'));
+    await run(setup, 'document.getElementById("ai-state").scrollIntoView({ block: "center" })');
+    await shot(setup, 'setup-ai');
+
+    ai.requests.length = 0;
+    ai.answer = ({ messages }) => [200, `{"items":[${messages[1].content.match(/^(\d+)\. .*> Délais"/m)[1]}],"expand":[],"reason":"It is about time limits."}`];
+    await click('Civil', '.chevron'); // closed: the suggestion must open it again
+    await button('suggest');
+    await snack('/Ticked “Délais”\\. It is about time limits\\./');
+    assert.deepEqual(await ticked(), ['Délais']);
+    await shot(panel, 'panel-ai');
+    const [q] = ai.requests;
+    assert.deepEqual([q.url, q.key, q.model, ai.requests.length], ['/v1/chat/completions', 'Bearer secret', 'test-model', 1]);
+    assert.match(q.messages[1].content, /12\. Second paragraph/);
+    assert.match(q.messages[1].content, /filed here already/);
+
+    let release;
+    ai.answer = () => new Promise((resolve) => { release = () => resolve([200, '{"items":[1]}']); });
+    await button('suggest');
+    await until('request', () => release);
+    assert.equal(await $('document.getElementById("suggest").classList.contains("working")'), true);
+    await button('suggest');
+    release();
+    await sleep(200);
+    assert.deepEqual(await ticked(), ['Délais']);
+    assert.equal(await $('document.getElementById("suggest").classList.contains("working")'), false);
+
+    ai.answer = () => [401, 'Wrong key'];
+    await button('suggest');
+    await snack('/refused the request: Wrong key/');
+    assert.deepEqual(await ticked(), ['Paragraphes']);
+    assert.equal(await cat('Civil/Prescription.md'), old);
+    await button('clear');
+  });
   await check('fuzzy search, highlighting and ×', async () => {
     const type = (v) => $(`{ const i = document.getElementById('search'); i.value = ${JSON.stringify(v)}; i.dispatchEvent(new Event('input')); }`);
     await type('delai presc');
@@ -260,7 +323,7 @@ try {
     await $('globalThis.realUpdate = chrome.tabs.update; chrome.tabs.update = async (id, o) => { globalThis.opened = o.url; }; 0');
     await click('Nouveau titre', '.open');
     assert.equal(await until('address', () => $('globalThis.opened')),
-      `obsidian://open?vault=My%20Vault&file=${encodeURIComponent('Notes/Droit/Cassation#Moyens#Nouveau titre')}`);
+      `obsidian://open?vault=My%20Vault&file=${encodeURIComponent('Notes/Droit/Cassation#Nouveau titre')}`);
     await $(`chrome.tabs.update = globalThis.realUpdate; chrome.tabs.update(${tabId}, { url: 'obsidian-bridge-test://x' }).then(() => 0, () => 0)`);
     await sleep(400);
     assert.equal(await run(page, 'location.href'), `${origin}/`);

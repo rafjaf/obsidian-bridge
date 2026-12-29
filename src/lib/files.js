@@ -1,5 +1,6 @@
 // Access to the md files of the Selected Folder.
 import { applyInsertions, keyHeadings, parse, planInsertion, removeInsertions } from './markdown.js';
+import { analyse } from './rank.js';
 import * as store from './store.js';
 
 const MAX_UNDO = 30;
@@ -80,6 +81,24 @@ export async function scan(root, index) {
   return changed ? next : index;
 }
 
+const analysed = new WeakMap(); // index entry -> items; a modified note gets a new entry
+/** Titles and text of all notes, prepared for ranking. Only changes are read again. */
+export async function analyseAll(root, index) {
+  const all = [];
+  for (const [path, entry] of index) {
+    if (!analysed.has(entry)) {
+      try {
+        analysed.set(entry, analyse(path, await (await (await fileAt(root, path)).getFile()).text()));
+      } catch (e) {
+        if (e instanceof BridgeError) continue; // deleted a moment ago
+        throw e;
+      }
+    }
+    all.push(...analysed.get(entry));
+  }
+  return all;
+}
+
 async function fileAt(root, path) {
   const parts = path.split('/');
   const name = parts.pop();
@@ -91,6 +110,12 @@ async function fileAt(root, path) {
     if (e.name === 'NotFoundError' || e.name === 'TypeMismatchError') throw new BridgeError(`“${path}” no longer exists.`);
     throw e;
   }
+}
+
+/** Current headings of a note, with their keys and lines. */
+export async function headingsOf(root, path) {
+  const { text } = await read(await fileAt(root, path), path);
+  return keyHeadings(parse(text).headings);
 }
 
 /** Write all files, or none: on failure, those already written are restored. */

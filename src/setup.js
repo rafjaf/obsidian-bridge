@@ -1,4 +1,5 @@
 import { icon } from './lib/icons.js';
+import { chat, getAiSettings } from './lib/ai.js';
 import * as store from './lib/store.js';
 
 const $ = (id) => document.getElementById(id);
@@ -9,6 +10,17 @@ const supported = 'showDirectoryPicker' in window; // Brave hides it behind a fl
 function state(el, ok, text) {
   el.className = `state${ok ? ' ok' : ''}`;
   el.replaceChildren(icon(ok ? 'check' : 'info'), text);
+}
+
+const AI_FIELDS = ['aiUrl', 'aiModel', 'aiKey'];
+
+async function showAi() {
+  const saved = await chrome.storage.local.get(AI_FIELDS);
+  for (const f of AI_FIELDS) $(f).value = saved[f] ?? '';
+  const ready = await getAiSettings();
+  state($('ai-state'), ready, ready ? `Suggestions use the model “${ready.aiModel}”.`
+    : 'No AI set up: suggestions are based on words alone. Enter a model name, and a server address or an API key.');
+  $('test').disabled = !ready;
 }
 
 async function show() {
@@ -68,8 +80,28 @@ on('base', 'change', saveFields);
 on('flags', 'click', () => chrome.tabs.create({ url: 'chrome://flags/#file-system-access-api' }));
 on('shortcuts', 'click', () => chrome.tabs.create({ url: 'chrome://extensions/shortcuts' }));
 
+for (const f of AI_FIELDS) {
+  $(f).addEventListener('change', async () => {
+    await chrome.storage.local.set({ [f]: $(f).value.trim() });
+    await showAi();
+  });
+}
+$('test').addEventListener('click', async () => {
+  $('test').disabled = true;
+  state($('ai-state'), false, 'Waiting for an answer…');
+  try {
+    const settings = await getAiSettings();
+    await chat(settings, [{ role: 'user', content: 'Answer with the word OK.' }], AbortSignal.timeout(60000));
+    state($('ai-state'), true, `The model “${settings.aiModel}” answers.`);
+  } catch (e) {
+    state($('ai-state'), false, e.message);
+  }
+  $('test').disabled = false;
+});
+
 const { shortcut } = (await chrome.commands.getAll()).find((c) => c.name === '_execute_action') || {};
 $('shortcut').textContent = shortcut
   ? `Press ${shortcut} or click the toolbar icon to open the side bar on the current tab.`
   : 'No shortcut is set, probably because another extension already uses it. You can still click the toolbar icon.';
 await show();
+await showAi();

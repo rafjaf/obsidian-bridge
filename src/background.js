@@ -14,6 +14,9 @@ chrome.action.onClicked.addListener(async (tab) => {
   }
 });
 
+// The settings contain an API key: keep them away from scripts running in pages.
+chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+
 chrome.runtime.onInstalled.addListener(({ reason }) => {
   if (reason === 'install') chrome.runtime.openOptionsPage();
 });

@@ -41,6 +41,19 @@
     </section>
 
     <section>
+      <h2>AI suggestions</h2>
+      <p>The sparkle button of the side bar ticks the items where the selected text seems to belong. Your notes are first compared with the text on this computer; the AI then chooses among the best matches.</p>
+      <div id="ai-state" class="state"></div>
+      <div class="fields">
+        <label class="wide">Server address (compatible with the OpenAI API)<input id="aiUrl" type="text" autocomplete="off" spellcheck="false" placeholder="https://api.openai.com/v1"></label>
+        <label>Model name<input id="aiModel" type="text" autocomplete="off" spellcheck="false"></label>
+        <label>API key<input id="aiKey" type="password" autocomplete="off" spellcheck="false" placeholder="Empty if the server needs none"></label>
+      </div>
+      <div class="buttons"><button id="test" class="btn tonal">Test connection</button></div>
+      <p class="hint">Each time you click the sparkle button, this server receives the selected text, the title of the page, and the titles of about 90 notes and headings with short extracts of what they contain. The API key is stored unencrypted in this browser profile.</p>
+    </section>
+
+    <section>
       <h2>Keyboard shortcut</h2>
       <p id="shortcut"></p>
       <div class="buttons"><button id="shortcuts" class="btn tonal">Change shortcut</button></div>

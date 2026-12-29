@@ -45,6 +45,6 @@
     report();
   }
 
-  globalThis.obsidianBridge = { start };
+  globalThis.obsidianBridge = { start, selectedText };
   start();
 })();

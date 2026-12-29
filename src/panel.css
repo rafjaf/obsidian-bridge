@@ -3,9 +3,10 @@ body { height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
 header { flex: none; padding: 12px 12px 8px; background: var(--surface); z-index: 1; transition: box-shadow .2s; }
 header.raised { box-shadow: 0 1px 4px rgb(0 0 0 / .18); }
 
-.search-row { display: flex; align-items: center; gap: 4px; }
+.title-row { display: flex; align-items: center; gap: 10px; margin: -4px 0 6px 4px; }
+.title-row h1 { flex: 1; margin: 0; font-size: 16px; line-height: 24px; font-weight: 500; }
 .search {
-  flex: 1; min-width: 0; height: 44px; display: flex; align-items: center; gap: 10px;
+  height: 44px; display: flex; align-items: center; gap: 10px;
   padding: 0 4px 0 14px; border-radius: 22px; background: var(--surface-high); color: var(--on-surface-variant);
 }
 .search:focus-within { outline: 2px solid var(--primary); }
@@ -14,8 +15,15 @@ header.raised { box-shadow: 0 1px 4px rgb(0 0 0 / .18); }
 }
 .search input::placeholder { color: var(--on-surface-variant); opacity: 1; }
 
-.actions { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+.actions { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
+.actions .btn { padding: 0 14px; }
+.actions .btn.text { padding: 0 10px; }
 .actions #append { flex: 1; min-width: 0; }
+#suggest { width: 40px; height: 40px; background: var(--primary-container); color: var(--on-primary-container); }
+#suggest:disabled { cursor: default; background: color-mix(in srgb, var(--on-surface) 12%, transparent); color: color-mix(in srgb, var(--on-surface) 38%, transparent); }
+#suggest:disabled::before { display: none; }
+#suggest.working svg { animation: pulse 1.1s ease-in-out infinite; }
+@keyframes pulse { 50% { transform: scale(.7) rotate(45deg); opacity: .5; } }
 .badge {
   min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px; font-size: 12px; text-align: center;
   background: var(--on-primary); color: var(--primary);
@@ -88,4 +96,4 @@ main { flex: 1; overflow-y: auto; padding: 4px 8px 72px; scrollbar-width: thin; 
 }
 #snackbar.show { opacity: 1; transform: none; pointer-events: auto; }
 #snackbar.error { background: var(--error-container); color: var(--on-error-container); }
-@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation-duration: 3s !important; } }
