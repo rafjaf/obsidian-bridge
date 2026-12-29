@@ -24,23 +24,15 @@ const escapeLineStart = (line) => line
   .replace(/^(\s*\d{1,9})([.)])(?=\s|$)/, '$1\\$2');
 
 function wrap(mark, content) {
-  return content.split(/(\n{2,})/).map((part) => {
-    const m = /^(\s*)([\s\S]*?)(\s*)$/.exec(part);
-    return m[2] ? `${m[1]}${mark}${m[2]}${mark}${m[3]}` : part;
-  }).join('');
+  const m = /^(\s*)([\s\S]*?)(\s*)$/.exec(content);
+  return m[2] ? `${m[1]}${mark}${m[2]}${mark}${m[3]}` : content;
 }
 
 function inline(node, ctx) {
   let out = '';
   for (const child of node.childNodes) {
     if (child.nodeType === 3) {
-      let s = child.data;
-      if (ctx.keepNewlines) {
-        s = s.replace(/[ \t\f]*(\r?\n)[ \t\f\r\n]*/g, (m) => (m.split('\n').length > 2 ? '\n\n' : '\n')).replace(/[ \t\f]+/g, ' ');
-      } else {
-        s = s.replace(/[ \t\r\n\f]+/g, ' ');
-      }
-      out += escapeText(s);
+      out += escapeText(child.data.replace(/[ \t\r\n\f]+/g, ' '));
     } else if (child.nodeType === 1) {
       out += inlineElement(child, ctx);
     }
@@ -51,7 +43,7 @@ function inline(node, ctx) {
 function inlineElement(el, ctx) {
   const tag = el.tagName.toUpperCase();
   if (SKIP.has(tag) || el.style?.display === 'none') return '';
-  if (tag === 'BR') return '\n';
+  if (tag === 'BR') return ' ';
   if (el.classList.contains('Apple-converted-space')) return ' ';
   if (tag === 'CODE' || tag === 'KBD' || tag === 'SAMP') {
     const s = el.textContent.replace(/\s+/g, ' ');
@@ -82,7 +74,7 @@ function inlineElement(el, ctx) {
 
 function link(el, label, ctx) {
   const href = el.getAttribute('href');
-  const m = /^(\s*)([\s\S]*?)(\s*)$/.exec(label.replace(/\s*\n\s*/g, ' '));
+  const m = /^(\s*)([\s\S]*?)(\s*)$/.exec(label);
   if (!href || !m[2]) return label;
   let url;
   try { url = new URL(href, ctx.baseUrl || undefined); } catch { return label; }
@@ -93,12 +85,6 @@ function link(el, label, ctx) {
   return `${m[1]}[${text}](${target})${m[3]}`;
 }
 
-function paragraphs(raw) {
-  return raw.split(/\n[ \t]*(?:\n[ \t]*)+/)
-    .map((p) => p.split('\n').map((l) => escapeLineStart(l.replace(/ {2,}/g, ' ').trim())).filter(Boolean).join('\n'))
-    .filter(Boolean)
-    .map((text) => ({ type: 'text', text }));
-}
 
 const indent = (s) => s.replace(/\n(?!\n|$)/g, '\n\t');
 
@@ -128,17 +114,36 @@ function tableBlocks(el, ctx) {
   const rows = [...el.rows].map((r) => [...r.cells]);
   const width = Math.max(0, ...rows.map((r) => r.length));
   const complex = rows.length < 2 || width < 2 || el.querySelector('table, ul, ol, pre, blockquote');
-  if (complex) return rows.flat().flatMap((c) => toBlocks(c, ctx));
+  if (complex) return rows.flat().flatMap((c) => collect(c, ctx));
   const line = (cells) => `| ${Array.from({ length: width }, (_, i) => cells[i] ?? '').join(' | ')} |`;
   const text = rows.map((r) => line(r.map((c) => join(toBlocks(c, ctx)).replace(/\n+/g, '<br>').replace(/\|/g, '\\|'))));
   text.splice(1, 0, line(Array(width).fill('---')));
   return [{ type: 'table', text: text.join('\n') }];
 }
 
+/**
+ * Blocks of an element. Successive paragraphs and lines are run together, so
+ * that an excerpt reads as one paragraph; only lists, tables, quotes and code
+ * keep their layout.
+ */
 function toBlocks(root, ctx) {
   const blocks = [];
+  for (const b of collect(root, ctx)) {
+    if (b.type === 'text' && blocks.at(-1)?.type === 'text') blocks.at(-1).text += ` ${b.text}`;
+    else blocks.push(b);
+  }
+  for (const b of blocks) if (b.type === 'text') b.text = escapeLineStart(b.text);
+  return blocks;
+}
+
+function collect(root, ctx) {
+  const blocks = [];
   let run = '';
-  const flush = () => { blocks.push(...paragraphs(run)); run = ''; };
+  const add = (raw) => {
+    const text = raw.replace(/ {2,}/g, ' ').trim();
+    if (text) blocks.push({ type: 'text', text });
+  };
+  const flush = () => { add(run); run = ''; };
   for (const node of root.childNodes) {
     if (node.nodeType === 3) { run += inline({ childNodes: [node] }, ctx); continue; }
     if (node.nodeType !== 1) continue;
@@ -161,10 +166,9 @@ function toBlocks(root, ctx) {
       if (text) blocks.push({ type: 'quote', text: text.replace(/^/gm, '> ').replace(/^> $/gm, '>') });
     } else if (/^H[1-6]$/.test(tag)) {
       // A real heading would change the structure of the note: use bold.
-      const title = inline(node, { ...ctx, bold: true });
-      blocks.push(...paragraphs(wrap('**', title.replace(/\s*\n\s*/g, ' '))));
+      add(wrap('**', inline(node, { ...ctx, bold: true })));
     } else {
-      blocks.push(...toBlocks(node, ctx));
+      blocks.push(...collect(node, ctx));
     }
   }
   flush();
@@ -177,18 +181,15 @@ function plainBlocks(text) {
   if (full.length && /^[-*+] /.test(full[0]) && full.every((l) => /^(\s*[-*+] |\s+\S)/.test(l))) {
     return [{ type: 'list', text: full.join('\n').replace(/^[*+](?= )/gm, '-') }];
   }
-  return lines.join('\n').split(/\n{2,}/).map((p) => p.replace(/^\n+|\n+$/g, '')).filter((p) => p.trim())
-    .map((p) => ({ type: 'text', text: p.trimStart().replace(/^(\s*)(#{1,6}(?:\s|$))/gm, '$1\\$2') }));
+  const joined = full.map((l) => l.trim()).filter(Boolean).join(' ');
+  return joined ? [{ type: 'text', text: joined.replace(/^#{1,6}(?=\s|$)/, '\\$&') }] : [];
 }
 
 /** Clipboard content to Markdown blocks. `baseUrl` resolves relative links. */
 export function toMarkdownBlocks({ html, text }, baseUrl) {
   if (html?.trim()) {
     const body = new DOMParser().parseFromString(html, 'text/html').body;
-    // Some extensions put raw text in the HTML version, where line breaks
-    // would be lost: keep them if the plain text confirms they matter.
-    const keepNewlines = !body.querySelector(`br,${BLOCK_SELECTOR}`) && /\n/.test((text || '').trim());
-    const blocks = toBlocks(body, { baseUrl, keepNewlines });
+    const blocks = toBlocks(body, { baseUrl });
     if (blocks.length) return blocks;
   }
   return plainBlocks(text || '');

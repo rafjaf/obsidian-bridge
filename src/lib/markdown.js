@@ -137,14 +137,16 @@ export function planInsertion(text, headingKey, render) {
   const hasContent = last >= first;
   const bullet = (hasContent && trailingBullet(lines, first, last)) || null;
   const block = render(bullet || '-', eol);
+  // No blank lines are added, except before a heading underlined with === or
+  // ---: its text would otherwise become part of the bullet.
+  const underlined = next && next.last > next.line;
   if (!hasContent && first === 0) {
     const bom = text.startsWith('\uFEFF') ? 1 : 0;
-    const rest = text.slice(bom);
-    return { offset: bom, insert: block + (rest.trim() ? eol + eol : /^\s*[\r\n]/.test(rest) ? '' : eol) };
+    const onBlankLine = /^[ \t]*[\r\n]/.test(text.slice(bom));
+    return { offset: bom, insert: block + (onBlankLine ? '' : eol) + (underlined && limit < 2 ? eol : '') };
   }
   // `last` is now the item's last line of text, or the heading line itself.
-  const gapAfter = next && limit - last - 1 === 0 ? eol : '';
-  return { offset: lines[last].end, insert: eol + (bullet ? '' : eol) + block + gapAfter };
+  return { offset: lines[last].end, insert: eol + block + (underlined && limit - last === 1 ? eol : '') };
 }
 
 /** Apply several insertions; returns the new text and what undo needs. */

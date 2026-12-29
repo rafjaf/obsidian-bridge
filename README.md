@@ -8,18 +8,19 @@ In Brave, first set `brave://flags/#file-system-access-api` to **Enabled** and r
 
 1. Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and choose this folder.
 2. In the settings page that opens, choose the **Selected Folder**. If Chrome offers **Allow on every visit**, accept it; otherwise the folder has to be reconnected now and then.
-3. If the Selected Folder is not the vault itself, click **Pick vault folder**, so that items can be opened in Obsidian. If the vault contains only a symbolic link to the Selected Folder, check that the path shown is that of the link.
+3. If the Selected Folder is not the vault itself, enter the name of the vault and the folder's path in it, as shown in Obsidian. This is used only for the links that open items in Obsidian: the extension has access to the Selected Folder, not to the vault.
 
 ## Use
 
-- Click the toolbar icon or press <kbd>⌘J</kbd> (<kbd>Ctrl+J</kbd> on Windows and Linux). The side bar belongs to the current tab only.
+- Click the toolbar icon or press <kbd>⌘J</kbd> (<kbd>Ctrl+J</kbd> on Windows and Linux). Do it again to hide the side bar. It belongs to the current tab only.
 - Select text on the page, tick one or more items, click **Append**.
 - **Undo** removes the last append, even if the notes were edited elsewhere since (up to 30 steps). **Clear** unticks everything.
 - Search ignores accents, accepts missing letters, and also matches parent titles: `cass moyen` finds *Moyen nouveau* in *Cassation.md*. <kbd>↓</kbd> or <kbd>Enter</kbd> goes to the best match, <kbd>Space</kbd> ticks it.
 
 ## How text is added
 
-- As a bullet item, at the end of the item's own text and **before its first sub-heading**. For a note: before its first heading, after the properties.
+- As one bullet item, without blank lines around it, at the end of the item's own text and **before its first sub-heading**. For a note: before its first heading, after the properties.
+- Successive paragraphs and lines are joined into one paragraph.
 - Links, bold, italics, lists, tables and quotes become Markdown. Headings become bold text, so the structure of the note does not change. Images are left out.
 - The text goes through the clipboard first, so changes made by other extensions are kept. If the copy does not complete, nothing is written and the clipboard is restored.
 

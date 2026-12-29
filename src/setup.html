@@ -31,13 +31,13 @@
 
     <section id="vault-section" hidden>
       <h2>Obsidian vault</h2>
-      <p>Needed only to open items in Obsidian. Pick the main folder of your vault, and the two fields are filled in for you.</p>
+      <p>Used only for the links that open items in Obsidian. The extension has no access to the vault, only to the Selected Folder.</p>
       <div id="vault-state" class="state"></div>
       <div class="fields">
         <label>Vault name<input id="vault" type="text" autocomplete="off" spellcheck="false"></label>
         <label>Selected Folder’s path in the vault<input id="base" type="text" autocomplete="off" spellcheck="false" placeholder="Empty if it is the vault itself"></label>
       </div>
-      <div class="buttons"><button id="locate" class="btn tonal">Pick vault folder</button></div>
+      <p class="hint">The path is the one Obsidian shows, for example <b>Work/Notes</b>. If the vault contains a link to the folder, enter the path of the link.</p>
     </section>
 
     <section>

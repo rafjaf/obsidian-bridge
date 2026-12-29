@@ -1,9 +1,17 @@
 // The manifest declares no default panel: the side bar exists only for the
 // tabs in which it was opened, and Chrome hides it in all others.
-chrome.action.onClicked.addListener((tab) => {
-  // Do not await: open() must run within the user's click or key press.
-  chrome.sidePanel.setOptions({ tabId: tab.id, path: `src/panel.html?tab=${tab.id}`, enabled: true });
-  chrome.sidePanel.open({ tabId: tab.id });
+chrome.action.onClicked.addListener(async (tab) => {
+  const path = `src/panel.html?tab=${tab.id}`;
+  // open() must run within the user's click or key press, so there is no time
+  // to wait for the answer: open first (no effect if open), then close if the
+  // side bar turns out to have been open already.
+  const before = chrome.runtime.getContexts({ contextTypes: ['SIDE_PANEL'], documentUrls: [chrome.runtime.getURL(path)] });
+  chrome.sidePanel.setOptions({ tabId: tab.id, path, enabled: true });
+  const opened = chrome.sidePanel.open({ tabId: tab.id });
+  if ((await before).length) {
+    await opened;
+    await chrome.sidePanel.close({ tabId: tab.id });
+  }
 });
 
 chrome.runtime.onInstalled.addListener(({ reason }) => {

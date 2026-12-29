@@ -25,36 +25,40 @@ test('headings: levels, closing marks, tags, code, comments, frontmatter', () =>
   assert.deepEqual(titles('##\n# A'), ['2', '1A']);
 });
 
-test('insertion goes before the first child', () => {
-  assert.equal(add('# A\n\ntext\n\n## B\n\nb\n', 'A'), '# A\n\ntext\n\n- NEW\n\n## B\n\nb\n');
-  assert.equal(add('# A\n## B\n', 'A'), '# A\n\n- NEW\n\n## B\n');
-  assert.equal(add('# A\n\n\n## B\n', 'A'), '# A\n\n- NEW\n\n\n## B\n');
-  assert.equal(add('# A\n#### Deep\n# B', 'A'), '# A\n\n- NEW\n\n#### Deep\n# B');
-  assert.equal(add('# A\n## B\nb\n# C\n', 'B'), '# A\n## B\nb\n\n- NEW\n\n# C\n');
+test('insertion goes before the first child, without adding blank lines', () => {
+  assert.equal(add('# A\n\ntext\n\n## B\n\nb\n', 'A'), '# A\n\ntext\n- NEW\n\n## B\n\nb\n');
+  assert.equal(add('# A\n## B\n', 'A'), '# A\n- NEW\n## B\n');
+  assert.equal(add('# A\n\n\n## B\n', 'A'), '# A\n- NEW\n\n\n## B\n');
+  assert.equal(add('# A\n#### Deep\n# B', 'A'), '# A\n- NEW\n#### Deep\n# B');
+  assert.equal(add('# A\n## B\nb\n# C\n', 'B'), '# A\n## B\nb\n- NEW\n# C\n');
 });
 
 test('insertion continues an existing list, with its bullet', () => {
   assert.equal(add('# A\n\n- one\n\n## B', 'A'), '# A\n\n- one\n- NEW\n\n## B');
   assert.equal(add('# A\n* one\n\n\tmore\n', 'A'), '# A\n* one\n\n\tmore\n* NEW\n');
-  assert.equal(add('# A\n1. one\n', 'A'), '# A\n1. one\n\n- NEW\n');
-  assert.equal(add('# A\n- one\n\nafter\n', 'A'), '# A\n- one\n\nafter\n\n- NEW\n');
-  assert.equal(add('# A\n\n* * *\n', 'A'), '# A\n\n* * *\n\n- NEW\n');
+  assert.equal(add('# A\n1. one\n', 'A'), '# A\n1. one\n- NEW\n');
+  assert.equal(add('# A\n- one\n\nafter\n', 'A'), '# A\n- one\n\nafter\n- NEW\n');
+  assert.equal(add('# A\n\n* * *\n', 'A'), '# A\n\n* * *\n- NEW\n');
 });
 
 test('insertion in the note itself', () => {
   assert.equal(add('', ''), '- NEW\n');
   assert.equal(add('\n', ''), '- NEW\n');
-  assert.equal(add('text', ''), 'text\n\n- NEW');
-  assert.equal(add('# A\n', ''), '- NEW\n\n# A\n');
-  assert.equal(add('\n# A\n', ''), '- NEW\n\n\n# A\n');
-  assert.equal(add('---\nx: 1\n---\n# A\n', ''), '---\nx: 1\n---\n\n- NEW\n\n# A\n');
-  assert.equal(add('---\nx: 1\n---', ''), '---\nx: 1\n---\n\n- NEW');
-  assert.equal(add('\uFEFF# A', ''), '\uFEFF- NEW\n\n# A');
+  assert.equal(add('text', ''), 'text\n- NEW');
+  assert.equal(add('# A\n', ''), '- NEW\n# A\n');
+  assert.equal(add('\n# A\n', ''), '- NEW\n# A\n');
+  assert.equal(add('---\nx: 1\n---\n# A\n', ''), '---\nx: 1\n---\n- NEW\n# A\n');
+  assert.equal(add('---\nx: 1\n---', ''), '---\nx: 1\n---\n- NEW');
+  assert.equal(add('\uFEFF# A', ''), '\uFEFF- NEW\n# A');
 });
 
-test('CRLF and setext notes', () => {
-  assert.equal(add('# A\r\n\r\nx\r\n## B\r\n', 'A', 'N\n\tM'), '# A\r\n\r\nx\r\n\r\n- N\r\n\tM\r\n\r\n## B\r\n');
-  assert.equal(add('A\n===\nB\n---\n', 'A'), 'A\n===\n\n- NEW\n\nB\n---\n');
+test('CRLF notes, and headings underlined with === or ---', () => {
+  assert.equal(add('# A\r\n\r\nx\r\n## B\r\n', 'A', 'N\n\tM'), '# A\r\n\r\nx\r\n- N\r\n\tM\r\n## B\r\n');
+  assert.equal(add('A\n===\nB\n---\n', 'A'), 'A\n===\n- NEW\n\nB\n---\n');
+  assert.equal(add('A\n===\n\nB\n---\n', 'A'), 'A\n===\n- NEW\n\nB\n---\n');
+  for (const s of ['A\n===\n', '\nA\n===\n', '\n\nA\n===\n']) {
+    assert.ok(['- NEW\n\nA\n===\n'].includes(add(s, '')), s);
+  }
 });
 
 test('duplicate headings have distinct, stable keys', () => {
@@ -65,13 +69,13 @@ test('duplicate headings have distinct, stable keys', () => {
   assert.deepEqual(keyHeadings(parse(edited).headings).map((h) => h.key), keys);
   assert.equal(planInsertion('# Z\n', keys[0], render('x')), null);
   const r = applyInsertions(s, [planInsertion(s, keys[4], render('N'))]);
-  assert.equal(r.text, '# A\n## X\n# B\n## X\n## X\n\n- N\n');
+  assert.equal(r.text, '# A\n## X\n# B\n## X\n## X\n- N\n');
 });
 
 test('several insertions in one note, and undo after outside edits', () => {
   const s = '# A\n\n## B\n\n# C\n';
   const r = applyInsertions(s, ['', keyOf(s, 'C'), keyOf(s, 'A'), keyOf(s, 'B')].map((k) => planInsertion(s, k, render('N'))));
-  assert.equal(r.text, '- N\n\n# A\n\n- N\n\n## B\n\n- N\n\n# C\n\n- N\n');
+  assert.equal(r.text, '- N\n# A\n- N\n\n## B\n- N\n\n# C\n- N\n');
   assert.equal(removeInsertions(r.text, r.done), s);
   const one = applyInsertions(s, [planInsertion(s, keyOf(s, 'A'), render('hello'))]);
   assert.equal(removeInsertions(`intro\n\n${one.text}end`, one.done), `intro\n\n${s}end`);

@@ -3,11 +3,11 @@
   "name": "Obsidian Bridge",
   "version": "1.0.0",
   "description": "Append the text selected on a web page to one or more notes or headings of your Obsidian vault.",
-  "minimum_chrome_version": "123",
+  "minimum_chrome_version": "141",
   "permissions": ["sidePanel", "scripting", "storage", "clipboardRead", "clipboardWrite"],
   "host_permissions": ["<all_urls>"],
   "background": { "service_worker": "src/background.js" },
-  "action": { "default_title": "Open Obsidian Bridge" },
+  "action": { "default_title": "Show or hide Obsidian Bridge" },
   "options_page": "src/setup.html",
   "commands": {
     "_execute_action": {

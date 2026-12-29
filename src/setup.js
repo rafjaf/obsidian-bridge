@@ -4,7 +4,6 @@ import * as store from './lib/store.js';
 const $ = (id) => document.getElementById(id);
 const RW = { mode: 'readwrite' };
 let folder;
-let vaultNote = ''; // remark on the vault just picked
 const supported = 'showDirectoryPicker' in window; // Brave hides it behind a flag
 
 function state(el, ok, text) {
@@ -27,13 +26,12 @@ async function show() {
   $('vault-section').hidden = !folder;
   $('vault').value = vault;
   $('base').value = base;
-  state($('vault-state'), vault && !vaultNote, vaultNote || (vault ? `Notes open in the vault “${vault}”.` : 'Vault not set yet.'));
+  state($('vault-state'), vault, vault ? `Notes open in the vault “${vault}”.` : 'Enter the name of your vault to open items in Obsidian.');
 }
 
 function on(id, event, fn) {
   $(id).addEventListener(event, async () => {
     $('error').textContent = '';
-    vaultNote = '';
     try {
       await fn();
     } catch (e) {
@@ -50,24 +48,14 @@ on('choose', 'click', async () => {
   if ((await dir.requestPermission(RW)) !== 'granted') throw new Error('Chrome did not grant access to this folder.');
   await store.setFolder(dir);
   const { vault } = await chrome.storage.local.get('vault');
-  if (!vault && await isVault(dir)) await chrome.storage.local.set({ vault: dir.name, base: '' });
+  // The browser does not reveal where the folder is: unless it is a vault
+  // itself, assume it is in the main folder of one.
+  if (!vault) await chrome.storage.local.set(await isVault(dir) ? { vault: dir.name, base: '' } : { base: dir.name });
 });
 
 on('grant', 'click', async () => {
   if ((await folder.requestPermission(RW)) !== 'granted') throw new Error('Chrome did not grant access to this folder.');
   await store.notify();
-});
-
-on('locate', 'click', async () => {
-  const dir = await showDirectoryPicker({ id: 'vault', mode: 'read' });
-  if (!(await isVault(dir))) throw new Error(`“${dir.name}” is not the main folder of an Obsidian vault.`);
-  const path = await dir.resolve(folder);
-  // The browser cannot see that a folder is reachable through a symbolic link
-  // in the vault: assume a link with the same name in the main folder.
-  if (!path) {
-    vaultNote = `“${folder.name}” is stored outside “${dir.name}”. If the vault contains a link to it, check that the path below is where the link appears in Obsidian.`;
-  }
-  await chrome.storage.local.set({ vault: dir.name, base: path ? path.join('/') : folder.name });
 });
 
 const saveFields = () => chrome.storage.local.set({
