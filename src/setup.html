@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Obsidian Bridge – Settings</title>
+  <link rel="icon" href="../icons/icon32.png">
+  <link rel="stylesheet" href="theme.css">
+  <link rel="stylesheet" href="setup.css">
+  <script type="module" src="setup.js"></script>
+</head>
+<body>
+  <div class="page">
+    <h1><img src="../icons/icon128.png" alt="" width="48" height="48">Obsidian Bridge</h1>
+
+    <section id="unsupported" class="warning" hidden>
+      <h2>Folder access is turned off in this browser</h2>
+      <p>Brave disables it by default. Open the browser flags, set <b>File System Access API</b> to <b>Enabled</b>, relaunch the browser, then come back to this page.</p>
+      <div class="buttons"><button id="flags" class="btn filled">Open browser flags</button></div>
+    </section>
+
+    <section>
+      <h2>Selected Folder</h2>
+      <p>The side bar shows the md files of this folder and its subfolders.</p>
+      <div id="folder-state" class="state"></div>
+      <div class="buttons">
+        <button id="grant" class="btn filled" hidden>Reconnect</button>
+        <button id="choose" class="btn filled">Choose folder</button>
+      </div>
+      <p class="hint">If Chrome offers <b>Allow on every visit</b>, choose it, so that you do not have to reconnect the folder later.</p>
+    </section>
+
+    <section id="vault-section" hidden>
+      <h2>Obsidian vault</h2>
+      <p>Needed only to open items in Obsidian. Pick the main folder of your vault, and the two fields are filled in for you.</p>
+      <div id="vault-state" class="state"></div>
+      <div class="fields">
+        <label>Vault name<input id="vault" type="text" autocomplete="off" spellcheck="false"></label>
+        <label>Selected Folder’s path in the vault<input id="base" type="text" autocomplete="off" spellcheck="false" placeholder="Empty if it is the vault itself"></label>
+      </div>
+      <div class="buttons"><button id="locate" class="btn tonal">Pick vault folder</button></div>
+    </section>
+
+    <section>
+      <h2>Keyboard shortcut</h2>
+      <p id="shortcut"></p>
+      <div class="buttons"><button id="shortcuts" class="btn tonal">Change shortcut</button></div>
+    </section>
+    <p id="error" role="alert"></p>
+  </div>
+</body>
+</html>

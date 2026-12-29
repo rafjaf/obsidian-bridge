@@ -1,0 +1,301 @@
+// End-to-end test in headless Chrome (no dependencies):
+//   CHROME="/path/to/Google Chrome for Testing" node tests/e2e.mjs [screenshot folder]
+// Branded Chrome no longer loads unpacked extensions from the command line, so
+// use Chrome for Testing. The Selected Folder is simulated with the
+// origin-private file system, which has the same API but no folder picker.
+import { spawn } from 'node:child_process';
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+
+const EXT = path.resolve(import.meta.dirname, '..');
+const shots = process.argv[2];
+const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
+const PAGE = `<!doctype html><title>Test page</title>
+<p id="p1">The <b>first</b> paragraph, with a <a href="/doc?x=(1)">link</a>.</p><p id="p2">12. Second <i>paragraph</i>.</p>
+<p id="blocked">Blocked</p><p id="cite">Quoted</p><iframe src="/frame"></iframe>
+<script>document.addEventListener('copy', (e) => {
+  const a = getSelection().anchorNode, id = (a?.closest ? a : a?.parentElement)?.closest('p')?.id, s = String(getSelection());
+  if (id === 'blocked') e.preventDefault();
+  if (id === 'cite') { e.preventDefault(); e.clipboardData.setData('text/plain', '"' + s + '" (Cass., 2026)');
+    e.clipboardData.setData('text/html', '"' + s + '" (<a href="https://e.org/a">Cass.</a>, <i>Pas.</i>, 2026)'); }
+});</script>`;
+const server = http.createServer((q, r) => {
+  r.setHeader('content-type', 'text/html; charset=utf-8');
+  r.end(q.url === '/frame' ? '<p id="f">Inside a frame</p>' : PAGE);
+}).listen(0);
+const origin = `http://localhost:${server.address().port}`;
+
+const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'obsidian-bridge-'));
+const chrome = spawn(process.env.CHROME, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`,
+  '--no-first-run', '--window-size=1300,900', `--load-extension=${EXT}`, `--disable-extensions-except=${EXT}`, `${origin}/`], { stdio: 'ignore' });
+async function until(what, fn, ms = 5000) {
+  for (const end = Date.now() + ms; ;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() > end) throw new Error(`Timeout: ${what}`);
+    await sleep(50);
+  }
+}
+
+let failed = false;
+try {
+  const portFile = path.join(profile, 'DevToolsActivePort');
+  const [port, wsPath] = (await until('Chrome start', () => fs.existsSync(portFile) && fs.readFileSync(portFile, 'utf8').includes('/') && fs.readFileSync(portFile, 'utf8'), 15000)).split('\n');
+  const ws = new WebSocket(`ws://127.0.0.1:${port}${wsPath}`);
+  await new Promise((r) => { ws.onopen = r; });
+  const pending = new Map();
+  let id = 0;
+  ws.onmessage = ({ data }) => { const m = JSON.parse(data); pending.get(m.id)?.(m); pending.delete(m.id); };
+  const send = (method, params = {}, sessionId = undefined) => new Promise((resolve, reject) => {
+    pending.set(++id, (m) => (m.error ? reject(new Error(`${method}: ${m.error.message}`)) : resolve(m.result)));
+    ws.send(JSON.stringify({ id, method, params, sessionId }));
+  });
+  const target = (test) => until('target', async () => (await send('Target.getTargets')).targetInfos.find(test));
+  const attach = async (t) => (await send('Target.attachToTarget', { targetId: t.targetId, flatten: true })).sessionId;
+  const run = async (session, expression) => {
+    const r = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, userGesture: true }, session);
+    if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
+    return r.result.value;
+  };
+  const shot = async (session, name, dark = false) => {
+    if (!shots) return;
+    await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: dark ? 'dark' : 'light' }] }, session);
+    await sleep(250);
+    const { data } = await send('Page.captureScreenshot', { format: 'png' }, session);
+    fs.writeFileSync(path.join(shots, `${name}.png`), Buffer.from(data, 'base64'));
+  };
+  const check = async (name, fn) => {
+    try { await fn(); console.log(`ok   ${name}`); } catch (e) { failed = true; console.log(`FAIL ${name}\n${e.message}`); }
+  };
+
+  const sw = await target((t) => t.type === 'service_worker' && t.url.endsWith('/src/background.js'));
+  const base = sw.url.replace('src/background.js', '');
+  const page = await attach(await target((t) => t.url === `${origin}/`));
+
+  // Setup page, opened on install: used here to seed the folder.
+  const setupTarget = await target((t) => t.url === `${base}src/setup.html`);
+  const setup = await attach(setupTarget);
+  await until('setup page', () => run(setup, 'Boolean(document.getElementById("shortcut")?.textContent)'));
+  await run(setup, `(async () => {
+    const top = await navigator.storage.getDirectory();
+    globalThis.dir = await top.getDirectoryHandle('Droit', { create: true });
+    globalThis.put = async (p, text) => {
+      const parts = p.split('/'), name = parts.pop(); let d = dir;
+      for (const x of parts) d = await d.getDirectoryHandle(x, { create: true });
+      const w = await (await d.getFileHandle(name, { create: true })).createWritable(); await w.write(text); await w.close();
+    };
+    globalThis.cat = async (p) => { const parts = p.split('/'), name = parts.pop(); let d = dir;
+      for (const x of parts) d = await d.getDirectoryHandle(x); return (await (await d.getFileHandle(name)).getFile()).text(); };
+    await put('Cassation.md', '---\\ntags: x\\n---\\n# Moyens\\n\\n- Ancien\\n\\n## Moyen nouveau\\n\\n## Moyen mixte\\n\\nTexte.\\n### Critères\\n# Procédure\\n');
+    await put('Civil/Prescription.md', '# Délais\\n## Suspension\\n');
+    await put('Civil/Baux/Bail commercial.md', 'Texte sans titre');
+    await put('.obsidian/hidden.md', '# no'); await put('Notes.txt', 'no');
+    const store = await import('./lib/store.js');
+    await store.setFolder(dir);
+    await chrome.storage.local.set({ vault: 'My Vault', base: 'Notes/Droit' });
+  })()`);
+  await send('Page.reload', {}, setup);
+  await until('setup reload', () => run(setup, 'document.getElementById("vault")?.value === "My Vault"').catch(() => false));
+  await shot(setup, 'setup');
+
+  await check('picking the vault: folder inside it, linked from outside, or not a vault', async () => {
+    const pick = async (code) => {
+      await run(setup, `(async () => {
+        const top = await navigator.storage.getDirectory();
+        const vault = await top.getDirectoryHandle('My Vault', { create: true });
+        await (await vault.getDirectoryHandle('Notes', { create: true })).getDirectoryHandle('Droit', { create: true });
+        ${code}
+        document.getElementById('vault').value = document.getElementById('base').value = '…';
+        document.getElementById('locate').click();
+      })()`);
+      return until('result', () => run(setup, `(() => { const v = (i) => document.getElementById(i).value;
+        return v('vault') !== '…' && [v('vault'), v('base'), document.getElementById('vault-state').textContent, document.getElementById('error').textContent]; })()`));
+    };
+    const reload = async () => {
+      await run(setup, 'document.body.dataset.old = 1');
+      await send('Page.reload', {}, setup);
+      await until('reload', () => run(setup, '!document.body.dataset.old && document.getElementById("vault-state")?.textContent !== ""').catch(() => false));
+    };
+    const picks = 'window.showDirectoryPicker = async () => vault;';
+    assert.match((await pick(picks))[3], /not the main folder of an Obsidian vault/);
+    const linked = await pick(`await vault.getDirectoryHandle('.obsidian', { create: true }); ${picks}`);
+    assert.deepEqual([linked[0], linked[1], linked[3]], ['My Vault', 'Droit', '']);
+    assert.match(linked[2], /stored outside/);
+    await run(setup, `(async () => { const top = await navigator.storage.getDirectory(); const v = await top.getDirectoryHandle('My Vault');
+      const store = await import('./lib/store.js'); await store.set('folder', await (await v.getDirectoryHandle('Notes')).getDirectoryHandle('Droit')); })()`);
+    await reload();
+    assert.deepEqual(await pick(picks), ['My Vault', 'Notes/Droit', 'Notes open in the vault “My Vault”.', '']);
+    await run(setup, `(async () => { const top = await navigator.storage.getDirectory(); const store = await import('./lib/store.js');
+      await store.set('folder', await top.getDirectoryHandle('Droit')); })()`);
+    await reload();
+  });
+
+  // Same calls as in background.js, from a page where a user gesture can be simulated.
+  const tabId = await run(setup, `chrome.tabs.query({ url: '${origin}/*' }).then((t) => t[0].id)`);
+  await run(setup, `chrome.sidePanel.setOptions({ tabId: ${tabId}, path: 'src/panel.html?tab=${tabId}', enabled: true }), chrome.sidePanel.open({ tabId: ${tabId} })`);
+  await run(setup, `chrome.tabs.update(${tabId}, { active: true }).then(() => 0)`);
+  let panel = await attach(await target((t) => t.url.includes('/src/panel.html')));
+  const $ = (code) => run(panel, code);
+  const rows = () => $('[...document.querySelectorAll(".row")].map((r) => "  ".repeat(r.getAttribute("aria-level") - 1) + r.querySelector(".title").textContent)');
+  const row = (title) => `[...document.querySelectorAll(".row")].find((r) => r.querySelector(".title").textContent === ${JSON.stringify(title)})`;
+  const click = (title, part = '.title') => $(`${row(title)}.querySelector('${part}').click()`);
+  const button = (b) => $(`document.getElementById('${b}').click()`);
+  const enabled = (b) => $(`!document.getElementById('${b}').disabled`);
+  const snack = (re) => until(`message ${re}`, () => $(`document.getElementById('snackbar').classList.contains('show') && ${re}.test(document.getElementById('snackbar').textContent)`));
+  const cat = (p) => run(setup, `(async () => { const top = await navigator.storage.getDirectory(); let d = await top.getDirectoryHandle('Droit');
+    const parts = ${JSON.stringify(p)}.split('/'), n = parts.pop(); for (const x of parts) d = await d.getDirectoryHandle(x);
+    return (await (await d.getFileHandle(n)).getFile()).text(); })()`);
+  const put = (p, text) => run(setup, `(async () => { const top = await navigator.storage.getDirectory(); const d = await top.getDirectoryHandle('Droit');
+    const w = await (await d.getFileHandle(${JSON.stringify(p)}, { create: true })).createWritable(); await w.write(${JSON.stringify(text)}); await w.close(); })()`);
+  const select = (from, to = from, session = page) => run(session, `(() => { const r = document.createRange(); r.setStartBefore(document.querySelector('${from}').firstChild);
+    r.setEndAfter(document.querySelector('${to}').lastChild); getSelection().removeAllRanges(); getSelection().addRange(r); })()`);
+
+  await check('tree: folders, notes, nested headings; hidden and other files ignored', async () => {
+    await until('tree', async () => (await rows()).length === 2);
+    assert.deepEqual(await rows(), ['Civil', 'Cassation']);
+    for (const t of ['Civil', 'Baux', 'Cassation', 'Moyens', 'Moyen mixte', 'Prescription']) await click(t, '.chevron');
+    assert.deepEqual(await rows(), ['Civil', '  Baux', '    Bail commercial', '  Prescription', '    Délais',
+      'Cassation', '  Moyens', '    Moyen nouveau', '    Moyen mixte', '      Critères', '  Procédure']);
+  });
+  await check('buttons are greyed out until text and items are selected', async () => {
+    assert.equal(await enabled('append'), false);
+    assert.equal(await enabled('undo'), false);
+    await click('Moyens');
+    assert.equal(await enabled('append'), false);
+    assert.equal(await enabled('clear'), true);
+    await select('#p1', '#p2');
+    await until('append enabled', () => enabled('append'));
+    await run(page, 'getSelection().removeAllRanges()');
+    await until('append disabled', async () => !(await enabled('append')));
+  });
+  const before = await cat('Cassation.md');
+  await check('append rich text to several items at once, before the first child', async () => {
+    await select('#p1', '#p2');
+    for (const t of ['Moyen nouveau', 'Moyen mixte', 'Bail commercial', 'Cassation']) await click(t);
+    await until('append enabled', () => enabled('append'));
+    await shot(panel, 'panel-light');
+    await shot(panel, 'panel-dark', true);
+    await button('append');
+    await snack('/Appended to 5 items/');
+    const item = `- The **first** paragraph, with a [link](${origin}/doc?x=%281%29).\n\n\t12\\. Second *paragraph*.`;
+    assert.equal(await cat('Cassation.md'), `---\ntags: x\n---\n\n${item}\n\n# Moyens\n\n- Ancien\n${item}\n\n## Moyen nouveau\n\n${item}\n\n## Moyen mixte\n\nTexte.\n\n${item}\n\n### Critères\n# Procédure\n`);
+    assert.equal(await cat('Civil/Baux/Bail commercial.md'), `Texte sans titre\n\n${item}`);
+  });
+  await check('undo restores the notes exactly', async () => {
+    await until('undo enabled', () => enabled('undo'));
+    await button('undo');
+    await snack('/Removed from 5 items/');
+    assert.equal(await cat('Cassation.md'), before);
+    assert.equal(await cat('Civil/Baux/Bail commercial.md'), 'Texte sans titre');
+    await until('undo disabled', async () => !(await enabled('undo')));
+    await button('clear');
+    assert.equal(await $('document.querySelectorAll(".check:checked").length'), 0);
+  });
+  await check('text modified by a copy handler is what gets appended', async () => {
+    await click('Critères');
+    await select('#cite');
+    await until('append enabled', () => enabled('append'));
+    await button('append');
+    await snack('/Appended to 1 item\\./');
+    assert.ok((await cat('Cassation.md')).includes('### Critères\n\n- "Quoted" ([Cass.](https://e.org/a), *Pas.*, 2026)\n\n# Procédure\n'));
+  });
+  await check('failed copy: nothing written, clipboard restored', async () => {
+    const now = await cat('Cassation.md');
+    await select('#blocked');
+    await until('preview', () => $('document.getElementById("status").textContent.includes("Blocked")'));
+    await button('append');
+    await snack('/Nothing was appended/');
+    assert.equal(await cat('Cassation.md'), now);
+    assert.equal(await $('import("./lib/clipboard.js").then((c) => c.readClipboard().text)'), '"Quoted" (Cass., 2026)');
+  });
+  await check('text selected in a frame', async () => {
+    await run(page, 'getSelection().removeAllRanges()');
+    const frame = `document.querySelector('iframe').contentWindow`;
+    await run(page, `${frame}.getSelection().selectAllChildren(${frame}.document.getElementById('f'))`);
+    await until('preview', () => $('document.getElementById("status").textContent.includes("Inside a frame")'));
+    await button('append');
+    await until('text in file', async () => (await cat('Cassation.md')).includes('2026)\n- Inside a frame\n\n# Procédure'));
+  });
+  await check('changes made outside the extension show up; missing items are unticked', async () => {
+    await put('Cassation.md', '# Moyens\n## Nouveau titre\n');
+    await until('new heading', async () => (await rows()).includes('    Nouveau titre'), 6000);
+    assert.equal(await $('document.querySelectorAll(".check:checked").length'), 0);
+    await put('Ajout.md', '');
+    await until('new note', async () => (await rows()).includes('Ajout'), 6000);
+  });
+  await check('undo refuses when the excerpt is gone', async () => {
+    await button('undo');
+    await snack('/Cannot undo/');
+    assert.equal(await cat('Cassation.md'), '# Moyens\n## Nouveau titre\n');
+  });
+  await check('fuzzy search, highlighting and ×', async () => {
+    const type = (v) => $(`{ const i = document.getElementById('search'); i.value = ${JSON.stringify(v)}; i.dispatchEvent(new Event('input')); }`);
+    await type('delai presc');
+    await until('results', async () => (await rows()).length === 3);
+    assert.deepEqual(await rows(), ['Civil', '  Prescription', '    Délais']);
+    await type('sspnsion');
+    await until('results', async () => (await rows()).includes('      Suspension'));
+    assert.equal(await $('document.querySelectorAll("mark").length > 0'), true);
+    await shot(panel, 'panel-search');
+    await button('search-clear');
+    assert.equal(await $('document.getElementById("search").value'), '');
+    assert.ok((await rows()).includes('Cassation'));
+  });
+  await check('Obsidian address points at the heading', async () => {
+    await $('globalThis.realUpdate = chrome.tabs.update; chrome.tabs.update = async (id, o) => { globalThis.opened = o.url; }; 0');
+    await click('Nouveau titre', '.open');
+    assert.equal(await until('address', () => $('globalThis.opened')),
+      `obsidian://open?vault=My%20Vault&file=${encodeURIComponent('Notes/Droit/Cassation#Moyens#Nouveau titre')}`);
+    await $(`chrome.tabs.update = globalThis.realUpdate; chrome.tabs.update(${tabId}, { url: 'obsidian-bridge-test://x' }).then(() => 0, () => 0)`);
+    await sleep(400);
+    assert.equal(await run(page, 'location.href'), `${origin}/`);
+  });
+  await check('HTML conversion', async () => {
+    const md = (html, text = '') => $(`import('./lib/excerpt.js').then((m) => m.renderBullet(m.toMarkdownBlocks({ html: ${JSON.stringify(html)}, text: ${JSON.stringify(text)} }, 'https://e.org/d/'), '-', '\\n'))`);
+    const cases = [
+      ['<ul><li>a<ul><li>b</li></ul></li><li>c</li></ul>', '- a\n\t- b\n- c'],
+      ['<p>x</p><ol start="3"><li>a</li><li>b</li></ol>', '- x\n\t3. a\n\t4. b'],
+      ['<h2>Title <b>x</b></h2><p>y</p>', '- **Title x**\n\n\ty'],
+      ['<b style="font-weight:normal"><p>a <span style="font-style:italic;font-weight:700">b </span>c</p></b>', '- a ***b*** c'],
+      ['<table><tr><th>a</th><th>b|c</th></tr><tr><td>1</td><td>2</td></tr></table>', '- | a | b\\|c |\n\t| --- | --- |\n\t| 1 | 2 |'],
+      ['<pre>a\n  b</pre>', '- ```\n\ta\n\t  b\n\t```'],
+      ['<blockquote><p>a</p><p>b</p></blockquote>', '- > a\n\t>\n\t> b'],
+      ['a<br>b<br><br>c', '- a\n\tb\n\n\tc'],
+      ['a [...] 5 * 3 #tag [[x]] snake_case _y_ &lt;b&gt;', '- a [...] 5 \\* 3 \\#tag \\[[x]] snake_case \\_y\\_ \\<b>'],
+      ['<p># no</p><p>- no</p>', '- \\# no\n\n\t\\- no'],
+      ['<a href="rel">r</a><script>1</script><img src="x"><a href="javascript:1">j</a>', '- [r](https://e.org/d/rel)j'],
+    ];
+    for (const [html, want] of cases) assert.equal(await md(html), want);
+    assert.equal(await md('"One.\n\nTwo" (<i>Pas.</i>)', '"One.\n\nTwo" (Pas.)'), '- "One.\n\n\tTwo" (*Pas.*)');
+    assert.equal(await md('', '# a\r\nb\r\n\r\nc'), '- \\# a\n\tb\n\n\tc');
+  });
+  await check('side bar follows its page, stays off other tabs', async () => {
+    await send('Page.navigate', { url: `${origin}/other` }, page);
+    await until('page', () => run(page, 'location.pathname === "/other" && document.readyState === "complete"').catch(() => false));
+    await sleep(300);
+    await click('Ajout');
+    await select('#p2');
+    await until('append enabled', () => enabled('append'));
+    const other = await run(setup, `chrome.tabs.create({ url: '${origin}/tab2' }).then((t) => chrome.sidePanel.getOptions({ tabId: t.id }))`);
+    assert.equal(other.path, undefined);
+    const state = async () => { try { return await $('document.visibilityState'); } catch { return 'closed'; } };
+    await until('side bar hidden', async () => (await state()) !== 'visible');
+    await run(setup, `chrome.tabs.update(${tabId}, { active: true }).then(() => 0)`);
+    panel = await attach(await target((t) => t.url.includes('/src/panel.html')));
+    await until('side bar back', async () => (await state()) === 'visible');
+    await until('items still ticked', async () => (await $('document.querySelectorAll(".check:checked").length')) === 1);
+  });
+  ws.close();
+} catch (e) {
+  failed = true;
+  console.log(e);
+} finally {
+  chrome.kill();
+  server.close();
+  await new Promise((r) => { if (chrome.exitCode !== null || chrome.signalCode) r(); else chrome.once('exit', r); });
+  fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+}
+process.exit(failed ? 1 : 0);
