@@ -22,8 +22,29 @@ const PAGE = `<!doctype html><title>Test page</title>
   if (id === 'cite') { e.preventDefault(); e.clipboardData.setData('text/plain', '"' + s + '" (Cass., 2026)');
     e.clipboardData.setData('text/html', '"' + s + '" (<a href="https://e.org/a">Cass.</a>, <i>Pas.</i>, 2026)'); }
 });</script>`;
+// A page with selectable text served through Chrome's PDF viewer.
+const content = 'BT /F1 20 Tf 72 600 Td (Copied from the PDF viewer) Tj ET';
+const pdfObjects = [
+  '<< /Type /Catalog /Pages 2 0 R >>',
+  '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+  '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+  '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+];
+let pdf = '%PDF-1.4\n';
+const pdfOffsets = pdfObjects.map((object, i) => {
+  const offset = pdf.length;
+  pdf += `${i + 1} 0 obj\n${object}\nendobj\n`;
+  return `${String(offset).padStart(10, '0')} 00000 n \n`;
+});
+pdf += `xref\n0 6\n0000000000 65535 f \n${pdfOffsets.join('')}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${pdf.length}\n%%EOF\n`;
 const ai = { requests: [], answer: null }; // simulated AI server
 const server = http.createServer(async (q, r) => {
+  if (q.url === '/fixture.pdf') {
+    r.writeHead(200, { 'content-type': 'application/pdf' });
+    r.end(pdf);
+    return;
+  }
   if (q.url.startsWith('/v1/')) {
     let body = '';
     for await (const chunk of q) body += chunk;
@@ -39,8 +60,8 @@ const server = http.createServer(async (q, r) => {
 const origin = `http://localhost:${server.address().port}`;
 
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'obsidian-bridge-'));
-const chrome = spawn(process.env.CHROME, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`,
-  '--no-first-run', '--window-size=1300,900', '--enable-unsafe-extension-debugging', `--load-extension=${EXT}`, `--disable-extensions-except=${EXT}`, `${origin}/`], { stdio: 'ignore' });
+const chrome = spawn(process.env.CHROME, ['--headless=new', '--remote-debugging-pipe', `--user-data-dir=${profile}`,
+  '--no-first-run', '--window-size=1300,900', '--enable-unsafe-extension-debugging', `--load-extension=${EXT}`, `--disable-extensions-except=${EXT}`, `${origin}/`], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
 async function until(what, fn, ms = 5000) {
   for (const end = Date.now() + ms; ;) {
     const v = await fn();
@@ -52,16 +73,32 @@ async function until(what, fn, ms = 5000) {
 
 let failed = false;
 try {
-  const portFile = path.join(profile, 'DevToolsActivePort');
-  const [port, wsPath] = (await until('Chrome start', () => fs.existsSync(portFile) && fs.readFileSync(portFile, 'utf8').includes('/') && fs.readFileSync(portFile, 'utf8'), 15000)).split('\n');
-  const ws = new WebSocket(`ws://127.0.0.1:${port}${wsPath}`);
-  await new Promise((r) => { ws.onopen = r; });
+  // Chrome restricts Extensions.triggerAction to a debugging pipe. Messages
+  // on the pipe are NUL-delimited and can span multiple chunks.
   const pending = new Map();
+  let remainder = '';
+  chrome.stdio[4].setEncoding('utf8').on('data', (chunk) => {
+    const messages = (remainder + chunk).split('\0');
+    remainder = messages.pop();
+    for (const data of messages) {
+      const m = JSON.parse(data);
+      pending.get(m.id)?.(m);
+      pending.delete(m.id);
+    }
+  });
   let id = 0;
-  ws.onmessage = ({ data }) => { const m = JSON.parse(data); pending.get(m.id)?.(m); pending.delete(m.id); };
   const send = (method, params = {}, sessionId = undefined) => new Promise((resolve, reject) => {
-    pending.set(++id, (m) => (m.error ? reject(new Error(`${method}: ${m.error.message}`)) : resolve(m.result)));
-    ws.send(JSON.stringify({ id, method, params, sessionId }));
+    const requestId = ++id;
+    const timer = setTimeout(() => {
+      pending.delete(requestId);
+      reject(new Error(`Timeout: ${method}`));
+    }, 15000);
+    pending.set(requestId, (m) => {
+      clearTimeout(timer);
+      if (m.error) reject(new Error(`${method}: ${m.error.message}`));
+      else resolve(m.result);
+    });
+    chrome.stdio[3].write(JSON.stringify({ id: requestId, method, params, sessionId }) + '\0');
   });
   const target = (test) => until('target', async () => (await send('Target.getTargets')).targetInfos.find(test));
   const attach = async (t) => (await send('Target.attachToTarget', { targetId: t.targetId, flatten: true })).sessionId;
@@ -150,6 +187,13 @@ try {
   const click = (title, part = '.title') => $(`${row(title)}.querySelector('${part}').click()`);
   const button = (b) => $(`document.getElementById('${b}').click()`);
   const enabled = (b) => $(`!document.getElementById('${b}').disabled`);
+  const status = () => $('document.getElementById("status").textContent');
+  const preview = (value) => until(`preview for ${value}`, async () => (await status()).includes(value));
+  const clipboard = () => $('import("./lib/clipboard.js").then((c) => c.readClipboard())');
+  const copy = (text, html = '') => $(`import('./lib/clipboard.js').then((c) => {
+    c.writeClipboard(${JSON.stringify({ text, html })});
+    document.dispatchEvent(new PointerEvent('pointerenter'));
+  })`);
   const snack = (re) => until(`message ${re}`, () => $(`document.getElementById('snackbar').classList.contains('show') && ${re}.test(document.getElementById('snackbar').textContent)`));
   const cat = (p) => run(setup, `(async () => { const top = await navigator.storage.getDirectory(); let d = await top.getDirectoryHandle('Droit');
     const parts = ${JSON.stringify(p)}.split('/'), n = parts.pop(); for (const x of parts) d = await d.getDirectoryHandle(x);
@@ -166,7 +210,23 @@ try {
     assert.deepEqual(await rows(), ['Civil', '  Baux', '    Bail commercial', '  Prescription', '    Délais',
       'Cassation', '  Moyens', '    Moyen nouveau', '    Moyen mixte', '      Critères', '  Procédure']);
   });
+  await check('expand and collapse all folders and headings while preserving ticked items', async () => {
+    assert.equal(await $('Boolean(document.querySelector("#suggest + #expand-all + #collapse-all"))'), true);
+    await click('Critères');
+    await button('collapse-all');
+    assert.deepEqual(await rows(), ['Civil', 'Cassation']);
+    await click('Civil', '.chevron');
+    await click('Cassation', '.chevron');
+    assert.deepEqual(await rows(), ['Civil', '  Baux', '  Prescription', 'Cassation', '  Moyens', '  Procédure']);
+    await button('expand-all');
+    assert.deepEqual(await rows(), ['Civil', '  Baux', '    Bail commercial', '  Prescription', '    Délais',
+      '      Suspension', 'Cassation', '  Moyens', '    Moyen nouveau', '    Moyen mixte', '      Critères', '  Procédure']);
+    assert.equal(await $(`${row('Critères')}.querySelector('.check').checked`), true);
+    await click('Délais', '.chevron');
+    await button('clear');
+  });
   await check('buttons are greyed out until text and items are selected', async () => {
+    await copy(' \t\n ', '<p><img src="data:,"></p>');
     assert.equal(await enabled('append'), false);
     assert.equal(await enabled('undo'), false);
     await click('Moyens');
@@ -202,9 +262,11 @@ try {
     await shot(panel, 'panel-dark', true);
     await button('append');
     await snack('/Appended to 5 items/');
+    // Some Chrome versions copy spaces next to inline formatting as NBSP.
+    const normalized = async (path) => (await cat(path)).replaceAll('\u00a0', ' ');
     const item = `- The **first** paragraph, with a [link](${origin}/doc?x=%281%29). 12. Second *paragraph*.`;
-    assert.equal(await cat('Cassation.md'), `---\ntags: x\n---\n${item}\n# Moyens\n\n- Ancien\n${item}\n\n## Moyen nouveau\n${item}\n\n## Moyen mixte\n\nTexte.\n${item}\n### Critères\n# Procédure\n`);
-    assert.equal(await cat('Civil/Baux/Bail commercial.md'), `Texte sans titre\n${item}`);
+    assert.equal(await normalized('Cassation.md'), `---\ntags: x\n---\n${item}\n# Moyens\n\n- Ancien\n${item}\n\n## Moyen nouveau\n${item}\n\n## Moyen mixte\n\nTexte.\n${item}\n### Critères\n# Procédure\n`);
+    assert.equal(await normalized('Civil/Baux/Bail commercial.md'), `Texte sans titre\n${item}`);
   });
   await check('undo restores the notes exactly', async () => {
     await until('undo enabled', () => enabled('undo'));
@@ -219,6 +281,7 @@ try {
   await check('text modified by a copy handler is what gets appended', async () => {
     await click('Critères');
     await select('#cite');
+    await preview('Quoted');
     await until('append enabled', () => enabled('append'));
     await button('append');
     await snack('/Appended to 1 item\\./');
@@ -227,17 +290,17 @@ try {
   await check('failed copy: nothing written, clipboard restored', async () => {
     const now = await cat('Cassation.md');
     await select('#blocked');
-    await until('preview', () => $('document.getElementById("status").textContent.includes("Blocked")'));
+    await preview('Blocked');
     await button('append');
     await snack('/Nothing was appended/');
     assert.equal(await cat('Cassation.md'), now);
-    assert.equal(await $('import("./lib/clipboard.js").then((c) => c.readClipboard().text)'), '"Quoted" (Cass., 2026)');
+    assert.equal((await clipboard()).text, '"Quoted" (Cass., 2026)');
   });
   await check('text selected in a frame', async () => {
     await run(page, 'getSelection().removeAllRanges()');
     const frame = `document.querySelector('iframe').contentWindow`;
     await run(page, `${frame}.getSelection().selectAllChildren(${frame}.document.getElementById('f'))`);
-    await until('preview', () => $('document.getElementById("status").textContent.includes("Inside a frame")'));
+    await preview('Inside a frame');
     await button('append');
     await until('text in file', async () => (await cat('Cassation.md')).includes('2026)\n- Inside a frame\n# Procédure'));
   });
@@ -308,16 +371,22 @@ try {
   });
   await check('fuzzy search, highlighting and ×', async () => {
     const type = (v) => $(`{ const i = document.getElementById('search'); i.value = ${JSON.stringify(v)}; i.dispatchEvent(new Event('input')); }`);
+    const unfiltered = await rows();
     await type('delai presc');
     await until('results', async () => (await rows()).length === 3);
-    assert.deepEqual(await rows(), ['Civil', '  Prescription', '    Délais']);
+    const matchingPath = ['Civil', '  Prescription', '    Délais'];
+    assert.deepEqual(await rows(), matchingPath);
+    await button('expand-all');
+    assert.ok((await rows()).includes('      Suspension'));
+    await button('collapse-all');
+    assert.deepEqual(await rows(), matchingPath);
     await type('sspnsion');
     await until('results', async () => (await rows()).includes('      Suspension'));
     assert.equal(await $('document.querySelectorAll("mark").length > 0'), true);
     await shot(panel, 'panel-search');
     await button('search-clear');
     assert.equal(await $('document.getElementById("search").value'), '');
-    assert.ok((await rows()).includes('Cassation'));
+    assert.deepEqual(await rows(), unfiltered);
   });
   await check('Obsidian address points at the heading', async () => {
     await $('globalThis.realUpdate = chrome.tabs.update; chrome.tabs.update = async (id, o) => { globalThis.opened = o.url; }; 0');
@@ -354,6 +423,7 @@ try {
     await sleep(300);
     await click('Ajout');
     await select('#p2');
+    await preview('Second paragraph');
     await until('append enabled', () => enabled('append'));
     const other = await run(setup, `chrome.tabs.create({ url: '${origin}/tab2' }).then((t) => chrome.sidePanel.getOptions({ tabId: t.id }))`);
     assert.equal(other.path, undefined);
@@ -364,7 +434,91 @@ try {
     await until('side bar back', async () => (await state()) === 'visible');
     await until('items still ticked', async () => (await $('document.querySelectorAll(".check:checked").length')) === 1);
   });
-  ws.close();
+  await check('clipboard fallback uses current plain text and leaves clipboard data intact', async () => {
+    await run(page, 'getSelection().removeAllRanges()');
+    await button('clear');
+    await copy('Clipboard preview');
+    await until('clipboard shown', async () => /clipboard/i.test(await status()) && !(await enabled('suggest')));
+    assert.equal(await enabled('append'), false);
+    await click('Ajout');
+    await until('clipboard append enabled', () => enabled('append'));
+    const saved = await $(`import('./lib/clipboard.js').then((c) => {
+      c.writeClipboard({ text: 'Current clipboard text', html: '<b>Different rich copy</b>' });
+      const saved = c.readClipboard();
+      document.getElementById('append').click();
+      return saved;
+    })`);
+    await until('clipboard text in note', async () => (await cat('Ajout.md')) === '- Current clipboard text\n');
+    await until('clipboard append finished', () => enabled('append'));
+    assert.equal(saved.text, 'Current clipboard text');
+    assert.match(saved.html, /Different rich copy/);
+    assert.deepEqual(await clipboard(), saved);
+  });
+  await check('clearing the clipboard just before Append writes nothing', async () => {
+    const before = await cat('Ajout.md');
+    await $(`import('./lib/clipboard.js').then((c) => {
+      c.writeClipboard({ text: '' });
+      document.getElementById('append').click();
+    })`);
+    await snack('/Nothing was appended/');
+    assert.equal(await enabled('append'), false);
+    assert.equal(await cat('Ajout.md'), before);
+  });
+  await check('clipboard append works from the PDF viewer', async () => {
+    await send('Page.navigate', { url: `${origin}/fixture.pdf` }, page);
+    await until('PDF viewer', () => run(page, 'location.pathname === "/fixture.pdf" && document.contentType === "application/pdf"').catch(() => false));
+    await until('PDF selection unavailable', async () => /copy text from (the PDF|this page)/i.test(await status()));
+    assert.equal(await enabled('append'), false);
+    const before = await cat('Ajout.md');
+    // Focus the viewer, then select and copy using the platform shortcuts.
+    await send('Page.bringToFront', {}, page);
+    await until('PDF text copied', async () => {
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await send('Input.dispatchMouseEvent', { type, x: 400, y: 260, button: 'left', clickCount: 1 }, page);
+      }
+      for (const [letter, command] of [['A', 'SelectAll'], ['C', 'Copy']]) {
+        const key = { modifiers: process.platform === 'darwin' ? 4 : 2, key: letter.toLowerCase(), code: `Key${letter}`, windowsVirtualKeyCode: letter.charCodeAt(0) };
+        await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...key, commands: [command] }, page);
+        await send('Input.dispatchKeyEvent', { type: 'keyUp', ...key }, page);
+      }
+      await sleep(150);
+      return (await clipboard()).text === 'Copied from the PDF viewer';
+    });
+    await until('PDF clipboard append enabled', () => enabled('append'));
+    assert.match(await status(), /clipboard/i);
+    assert.equal(await enabled('suggest'), false);
+    await button('append');
+    await until('PDF text in note', async () => (await cat('Ajout.md')) === `${before.trimEnd()}\n- Copied from the PDF viewer\n`);
+    assert.equal((await clipboard()).text, 'Copied from the PDF viewer');
+  });
+  await check('PDF citation copied as HTML only keeps the link and paragraph number', async () => {
+    await until('append finished', () => enabled('append'));
+    await button('clear');
+    await copy('');
+    await until('PDF copy prompt', async () => /copy text from/i.test(await status()));
+    // Better Belgian Constitutional Court writes twice. The HTML write
+    // replaces the plain-text clipboard entry instead of adding a format.
+    const url = 'https://fr.const-court.be/152/2026.pdf';
+    const html = `"Extrait" (C.C., n° <a href="${url}">152/2026</a>, point B.6)`;
+    await run(page, `(async () => {
+      await navigator.clipboard.writeText('Extrait');
+      const blob = new Blob([${JSON.stringify(html)}], { type: 'text/html' });
+      await navigator.clipboard.write([new ClipboardItem({ 'text/html': blob })]);
+    })()`);
+    const saved = await clipboard();
+    assert.equal(saved.text, '');
+    assert.match(saved.html, /point B\.6/);
+    await until('clipboard detected before ticking', async () => /Tick where to append the text on the clipboard/.test(await status()));
+    assert.equal(await enabled('append'), false);
+    await click('Ajout');
+    assert.equal(await enabled('append'), true);
+    assert.equal(await enabled('suggest'), false);
+    const before = await cat('Ajout.md');
+    await button('append');
+    const expected = `${before}- "Extrait" (C.C., n° [152/2026](${url}), point B.6)\n`;
+    await until('linked citation in note', async () => (await cat('Ajout.md')) === expected);
+    assert.deepEqual(await clipboard(), saved);
+  });
 } catch (e) {
   failed = true;
   console.log(e);

@@ -21,9 +21,11 @@
     </div>
     <div class="actions">
       <button id="append" class="btn filled" disabled><i data-icon="append"></i>Append<span id="count" class="badge" hidden></span></button>
-      <button id="undo" class="btn tonal" disabled title="Undo the last append"><i data-icon="undo"></i>Undo</button>
+      <button id="undo" class="btn tonal" disabled title="Undo the last append" aria-label="Undo the last append"><i data-icon="undo"></i><span>Undo</span></button>
       <button id="clear" class="btn text" disabled title="Untick all items">Clear</button>
       <button id="suggest" class="icon-btn" disabled aria-label="Suggest where to append"><i data-icon="sparkle"></i></button>
+      <button id="expand-all" class="icon-btn" disabled title="Expand all" aria-label="Expand all" aria-controls="tree"><i data-icon="expandAll"></i></button>
+      <button id="collapse-all" class="icon-btn" disabled title="Collapse all" aria-label="Collapse all" aria-controls="tree"><i data-icon="collapseAll"></i></button>
     </div>
     <div id="status" class="status" role="status"></div>
   </header>

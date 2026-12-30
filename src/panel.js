@@ -1,7 +1,7 @@
 import { icon, placeIcons } from './lib/icons.js';
 import { ancestors, buildTree, visibleRows } from './lib/tree.js';
 import { renderBullet, toMarkdownBlocks } from './lib/excerpt.js';
-import { captureCopy } from './lib/clipboard.js';
+import { captureCopy, readClipboard } from './lib/clipboard.js';
 import { headingPath, obsidianUri } from './lib/obsidian.js';
 import { chat, getAiSettings } from './lib/ai.js';
 import { suggest } from './lib/suggest.js';
@@ -22,6 +22,7 @@ let checked = new Set();
 let expanded = new Set();
 let searchExpanded = new Set();
 let selection = null; // { frameId, length, preview }
+let hasClipboardText = false;
 let pageProblem = '';
 let undoable = 0;
 let busy = false;
@@ -33,7 +34,8 @@ let view = { rows: [], total: 0, best: null };
 
 function updateHeader() {
   const n = checked.size;
-  $('append').disabled = busy || access !== 'granted' || !selection || !n;
+  const hasText = Boolean(selection) || hasClipboardText;
+  $('append').disabled = busy || access !== 'granted' || !hasText || !n;
   $('undo').disabled = busy || access !== 'granted' || !undoable;
   $('clear').disabled = busy || !n;
   $('suggest').disabled = busy || access !== 'granted' || !selection || !index.size;
@@ -45,18 +47,18 @@ function updateHeader() {
   $('search-clear').hidden = !$('search').value;
 
   let text;
-  if (pageProblem) text = pageProblem;
-  else if (guess) text = 'Looking for the right place…';
-  else if (!selection) text = 'Select some text on the page to append it.';
+  if (guess) text = 'Looking for the right place…';
+  else if (!hasText) text = pageProblem || 'Select text on the page or copy it to the clipboard.';
+  else if (!selection) text = n ? 'Append will use the text on the clipboard.' : 'Tick where to append the text on the clipboard.';
   else if (!n) text = `Tick where to append “${selection.preview}”`;
   else text = `“${selection.preview}”`;
-  $('append').title = !selection ? 'Select some text on the page first' : !n ? 'Tick at least one item first'
-    : `Append the selected text to ${plural(n)}`;
-  const ready = Boolean(selection && n && !pageProblem && !guess);
+  $('append').title = !hasText ? text : !n ? 'Tick at least one item first'
+    : `Append the ${selection ? 'selected' : 'clipboard'} text to ${plural(n)}`;
+  const ready = Boolean(hasText && n && !guess);
   $('status').classList.toggle('ready', ready);
   const span = document.createElement('span');
   span.textContent = text;
-  $('status').replaceChildren(icon(selection && !pageProblem ? 'text' : 'info'), span);
+  $('status').replaceChildren(icon(hasText ? 'text' : 'info'), span);
 }
 
 const plural = (n) => `${n} item${n === 1 ? '' : 's'}`;
@@ -153,6 +155,7 @@ function render() {
   const connected = access === 'granted';
   $('connect').hidden = connected || !loaded;
   if (!connected) {
+    $('expand-all').disabled = $('collapse-all').disabled = true;
     $('connect-title').textContent = root ? 'Reconnect your folder' : 'Choose your folder';
     $('connect-text').textContent = root
       ? `Chrome needs your permission again to use “${root.name}”.`
@@ -164,6 +167,9 @@ function render() {
   }
   const query = $('search').value;
   view = visibleRows(tree, expanded, query, searchExpanded);
+  const openKeys = query.trim() ? searchExpanded : expanded;
+  $('expand-all').disabled = !view.rows.some(({ node }) => node.children.length && !openKeys.has(node.key));
+  $('collapse-all').disabled = !view.rows.some(({ node }) => node.children.length && openKeys.has(node.key));
   if (!view.rows.some((r) => r.node.key === current)) current = view.rows[0]?.node.key ?? null;
   const holdsChecked = new Set([...checked].flatMap((k) => (tree.nodes.has(k) ? ancestors(tree.nodes.get(k)) : [])));
   const hadFocus = document.activeElement?.closest?.('.row');
@@ -209,9 +215,22 @@ function toggleOpen(key, open) {
   render();
 }
 
+function setAllOpen(open) {
+  if (searchTimer) searchChanged();
+  // Search keeps the paths to matches visible and has its own expansion state.
+  const set = $('search').value.trim() ? searchExpanded : expanded;
+  set.clear();
+  if (open) {
+    for (const node of tree.nodes.values()) if (node.children.length) set.add(node.key);
+  }
+  if (set === expanded) save();
+  render();
+}
+
 async function connect() {
   root = (await store.get('folder')) || null;
   access = root ? await root.queryPermission({ mode: 'readwrite' }) : 'none';
+  checkClipboard();
   undoable = await files.undoCount();
 }
 
@@ -275,6 +294,9 @@ async function watch() {
 
 let lastPoll = 0;
 setInterval(() => {
+  // Copy in the PDF viewer leaves the side bar unfocused, so clipboardchange
+  // won't arrive. On such pages show when a copy is ready even before a tick.
+  if ((checked.size || pageProblem) && !document.hasFocus()) checkClipboard();
   // Without notifications from the system, look for changes every 3 seconds.
   if (document.visibilityState !== 'visible' || Date.now() - lastPoll < (observer ? 20000 : 3000)) return;
   lastPoll = Date.now();
@@ -290,24 +312,43 @@ async function attach() {
     await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ['src/content.js'] });
     if (pageProblem !== PDF_PROBLEM) pageProblem = '';
   } catch {
-    pageProblem = 'Chrome does not let extensions read the text of this page.';
+    pageProblem = 'Copy text from this page first. Append uses the clipboard.';
   }
   updateHeader();
 }
-const PDF_PROBLEM = 'Text selected in Chrome’s PDF viewer cannot be read by extensions.';
+const PDF_PROBLEM = 'Copy text from the PDF first. Append uses the clipboard.';
+
+// Keep only availability. Append reads the current text at click time.
+function checkClipboard() {
+  if (busy || selection || access !== 'granted' || document.hidden) return;
+  // Some PDF viewers replace their plain-text copy with an HTML-only citation.
+  const content = readClipboard({ preferText: true });
+  const available = Boolean(content.text.trim() || (content.html && toMarkdownBlocks(content).length));
+  if (available === hasClipboardText) return;
+  hasClipboardText = available;
+  updateHeader();
+}
+
+navigator.clipboard.addEventListener('clipboardchange', checkClipboard);
+document.addEventListener('pointerenter', checkClipboard);
+document.addEventListener('visibilitychange', checkClipboard);
+window.addEventListener('focus', checkClipboard);
 
 chrome.runtime.onMessage.addListener((msg, sender) => {
   if (msg?.type !== 'selection' || sender.tab?.id !== tabId) return;
   if (msg.pdf) pageProblem = PDF_PROBLEM;
   if (msg.length || selection?.frameId === sender.frameId) stopGuess(); // the text is no longer the same
   if (msg.length) selection = { frameId: sender.frameId, length: msg.length, preview: msg.preview + (msg.length > 200 ? '…' : '') };
-  else if (selection?.frameId === sender.frameId) selection = null;
+  else if (selection?.frameId === sender.frameId) {
+    selection = null;
+    checkClipboard();
+  }
   updateHeader();
 });
 
 chrome.tabs.onUpdated.addListener((id, info) => {
   if (id !== tabId) return;
-  if (info.status === 'loading') { stopGuess(); selection = null; pageProblem = ''; updateHeader(); }
+  if (info.status === 'loading') { stopGuess(); selection = null; pageProblem = ''; checkClipboard(); updateHeader(); }
   if (info.status === 'complete') attach();
 });
 
@@ -323,14 +364,13 @@ async function act(fn) {
     await handleError(e);
   } finally {
     busy = false;
+    checkClipboard();
     render();
   }
 }
 
-const append = () => act(async () => {
-  stopGuess();
+async function selectionBlocks(frameId) {
   let pageUrl;
-  const { frameId } = selection;
   const copied = await captureCopy(async () => {
     try {
       const [{ result }] = await chrome.scripting.executeScript({
@@ -346,7 +386,12 @@ const append = () => act(async () => {
   if (!copied) {
     throw new files.BridgeError('Nothing was appended: the page, or an extension that changes copied text, did not complete the copy.');
   }
-  const blocks = toMarkdownBlocks(copied, pageUrl);
+  return toMarkdownBlocks(copied, pageUrl);
+}
+
+const append = () => act(async () => {
+  stopGuess();
+  const blocks = selection ? await selectionBlocks(selection.frameId) : toMarkdownBlocks(readClipboard({ preferText: true }));
   if (!blocks.length) throw new files.BridgeError('The copied text is empty. Nothing was appended.');
   const targets = [...checked].map((k) => tree.nodes.get(k)).filter(Boolean).map(({ path, heading }) => ({ path, heading }));
   try {
@@ -442,6 +487,8 @@ async function openInObsidian(node) {
 $('append').addEventListener('click', append);
 $('undo').addEventListener('click', undo);
 $('suggest').addEventListener('click', () => (guess ? stopGuess() : suggestItems()));
+$('expand-all').addEventListener('click', () => setAllOpen(true));
+$('collapse-all').addEventListener('click', () => setAllOpen(false));
 $('clear').addEventListener('click', () => { stopGuess(); checked.clear(); save(); render(); });
 $('settings').addEventListener('click', () => chrome.runtime.openOptionsPage());
 $('connect-button').addEventListener('click', () => chrome.runtime.openOptionsPage());

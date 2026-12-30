@@ -4,31 +4,42 @@
 const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
 
 function exec(command, listener) {
+  const once = (e) => { e.preventDefault(); e.stopImmediatePropagation(); listener(e.clipboardData); };
+  document.addEventListener(command, once, true);
+  try {
+    document.execCommand(command);
+  } finally {
+    document.removeEventListener(command, once, true);
+  }
+}
+
+// Reading must not move focus or disturb the search box selection. During
+// clipboard monitoring, fetch HTML only if plain text is missing.
+export function readClipboard({ preferText = false } = {}) {
+  const content = { text: '', html: '' };
+  exec('paste', (d) => {
+    content.text = d.getData('text/plain');
+    if (!preferText || !content.text.trim()) content.html = d.getData('text/html');
+  });
+  return content;
+}
+
+export function writeClipboard({ text, html }) {
   const area = document.createElement('textarea');
   area.value = ' ';
   area.style.cssText = 'position:fixed;top:0;opacity:0;pointer-events:none';
   const focused = document.activeElement;
   document.body.append(area);
   area.select();
-  const once = (e) => { e.preventDefault(); e.stopImmediatePropagation(); listener(e.clipboardData); };
-  document.addEventListener(command, once, true);
-  document.execCommand(command);
-  document.removeEventListener(command, once, true);
-  area.remove();
-  focused?.focus?.({ preventScroll: true });
-}
-
-export function readClipboard() {
-  let content = { text: '', html: '' };
-  exec('paste', (d) => { content = { text: d.getData('text/plain'), html: d.getData('text/html') }; });
-  return content;
-}
-
-export function writeClipboard({ text, html }) {
-  exec('copy', (d) => {
-    d.setData('text/plain', text);
-    if (html) d.setData('text/html', html);
-  });
+  try {
+    exec('copy', (d) => {
+      d.setData('text/plain', text);
+      if (html) d.setData('text/html', html);
+    });
+  } finally {
+    area.remove();
+    focused?.focus?.({ preventScroll: true });
+  }
 }
 
 /**

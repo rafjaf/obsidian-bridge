@@ -188,8 +188,11 @@ function plainBlocks(text) {
 /** Clipboard content to Markdown blocks. `baseUrl` resolves relative links. */
 export function toMarkdownBlocks({ html, text }, baseUrl) {
   if (html?.trim()) {
-    const body = new DOMParser().parseFromString(html, 'text/html').body;
-    const blocks = toBlocks(body, { baseUrl });
+    // Keep clipboard markup inert, including images and frames, even when
+    // checking for usable text before the user clicks Append.
+    const template = document.createElement('template');
+    template.innerHTML = html;
+    const blocks = toBlocks(template.content, { baseUrl });
     if (blocks.length) return blocks;
   }
   return plainBlocks(text || '');

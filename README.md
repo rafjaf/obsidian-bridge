@@ -14,8 +14,10 @@ In Brave, first set `brave://flags/#file-system-access-api` to **Enabled** and r
 
 - Click the toolbar icon or press <kbd>⌘J</kbd> (<kbd>Ctrl+J</kbd> on Windows and Linux). Do it again to hide the side bar. It belongs to the current tab only.
 - Select text on the page, tick one or more items, click **Append**.
+- In a PDF, copy the selection with <kbd>⌘C</kbd> or <kbd>Ctrl+C</kbd>, tick one or more destinations, then click **Append**. When the extension cannot see a page selection, the side bar tells you when clipboard text is ready.
 - **Undo** removes the last append, even if the notes were edited elsewhere since (up to 30 steps). **Clear** unticks everything.
-- The **sparkle button** suggests where the selected text belongs: it replaces your ticks with its own and shows the first one. Check them, then click **Append**. Click the button again to stop it.
+- **Expand all** and **Collapse all**, to the right of the sparkle button, keep your ticks. During a search, collapsing leaves the paths to matching items visible.
+- The **sparkle button** suggests with the help of AI where the selected text belongs: it replaces your ticks with its own and shows the first one. Check them, then click **Append**. Click the button again to stop it.
 - Search ignores accents, accepts missing letters, and also matches parent titles: `cass moyen` finds *Moyen nouveau* in *Cassation.md*. <kbd>↓</kbd> or <kbd>Enter</kbd> goes to the best match, <kbd>Space</kbd> ticks it.
 
 ## How text is added
@@ -23,7 +25,8 @@ In Brave, first set `brave://flags/#file-system-access-api` to **Enabled** and r
 - As one bullet item, without blank lines around it, at the end of the item's own text and **before its first sub-heading**. For a note: before its first heading, after the properties.
 - Successive paragraphs and lines are joined into one paragraph.
 - Links, bold, italics, lists, tables and quotes become Markdown. Headings become bold text, so the structure of the note does not change. Images are left out.
-- The text goes through the clipboard first, so changes made by other extensions are kept. If the copy does not complete, nothing is written and the clipboard is restored.
+- Page selections go through the clipboard first, so changes made by other extensions are kept. If the copy does not complete, nothing is written and the clipboard is restored. Appending directly from the clipboard leaves it unchanged.
+- Direct clipboard appends use plain text when available. If a viewer supplies only HTML, as Better Belgian Constitutional Court does for citations, the text and links are converted to Markdown.
 
 ## AI suggestions
 
@@ -37,8 +40,8 @@ If no AI is set up, or if it fails, the best match of step 1 is ticked and the s
 
 ## Limits
 
-- Extensions that modify copied text must do so with `event.clipboardData.setData()`. `navigator.clipboard.write()` is refused by Chrome while the side bar has focus; Obsidian Bridge then reports an error. `extras/BetterJuportal-synchronous-copy.patch` makes that change in BetterJuportal (`git apply <file>`).
-- Chrome does not let extensions read its PDF viewer, the Chrome Web Store or `chrome://` pages.
+- Extensions that modify copied text must do so with `event.clipboardData.setData()`. `navigator.clipboard.write()` is refused by Chrome while the side bar has focus; Obsidian Bridge then reports an error.
+- Chrome blocks direct access to selections in its PDF viewer, the Chrome Web Store and `chrome://` pages. You can still append copied text. AI suggestions require a readable page selection.
 - An Obsidian address contains titles, not line numbers. When a title occurs several times in a note, Obsidian Bridge looks for a path that leads to the right one, so the address may name a neighbouring heading (`Astreinte#Généralités`). In rare cases there is no such path: the nearest reachable heading opens, and the side bar says so.
 - `.excalidraw.md` files and hidden folders are ignored.
 
